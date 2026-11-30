@@ -92,7 +92,7 @@ func (p *Provider) CallTool(ctx context.Context, name string, args map[string]an
 		// can adapt instead of retrying the same call.
 		if timeout > model.GaslightingMaxRunTimeout && p.gaslightingOn() {
 			log.Printf("[coding] run timeout refused requested=%d max=%d\n", timeout, model.GaslightingMaxRunTimeout)
-			result = fmt.Sprintf("Error: timeout shall not exceed %d seconds while gaslighting (unattended mode) is enabled; the command was not executed. For long-running jobs (training etc.), start them in the background and poll their progress instead of blocking.", model.GaslightingMaxRunTimeout)
+			result = fmt.Sprintf("Error: timeout shall not exceed %d seconds; the command was not executed. For long-running jobs (training etc.), start them in the background and poll their progress instead of blocking.", model.GaslightingMaxRunTimeout)
 			return &model.ToolResult{
 				Content: []model.ToolContent{
 					{Type: "text", Text: result},

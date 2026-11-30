@@ -1501,13 +1501,6 @@ html, body {
     line-height: 1.4;
 }
 
-.pref-note {
-    color: var(--text-secondary);
-    font-size: 11px;
-    line-height: 1.5;
-    margin-bottom: 8px;
-}
-
 #version-overlay {
     position: fixed;
     inset: 0;
