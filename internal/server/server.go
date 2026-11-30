@@ -59,6 +59,9 @@ type Server struct {
 	pow    *powTable
 	mcpMgr *mcp.Manager
 	engine *engine.StreamEngine
+	// gaslight is the unattended-loop controller wired into the engine's
+	// run-end hook; held here only so tests can reach it.
+	gaslight *gaslighter
 }
 
 // New boots the Server from the embedded web/assets tree. The embed.FS
@@ -106,6 +109,10 @@ func newServer(staticFS fs.FS) *Server {
 	// tool calls interrupt the run) while every UI surface reports
 	// "readonly" — a glitch only masked by toggling modes back and forth.
 	s.engine.SetMode(s.mode)
+	// Unattended loop: react to every finished run (config re-read per
+	// event, so the Preferences toggle is live).
+	s.gaslight = newGaslighter(s.engine, mcpMgr)
+	s.engine.SetRunEndHook(s.gaslight.onRunEnd)
 	if data, err := fs.ReadFile(staticFS, "web/index.html"); err == nil {
 		s.indexHTML = bytes.ReplaceAll(data, []byte(versionPlaceholder), []byte(appVersion))
 	}
@@ -322,6 +329,7 @@ func (s *Server) configResponse() map[string]any {
 	if len(rootDirs) == 0 {
 		rootDirs = []string{"./agent"}
 	}
+	gc := cfg.EffectiveGaslighting()
 	return map[string]any{
 		"root_dirs": rootDirs,
 		"provider":  cfg.Provider,
@@ -334,6 +342,14 @@ func (s *Server) configResponse() map[string]any {
 		"check_picture": map[string]string{
 			"provider": effectiveCheckPictureProvider(&cfg),
 			"model":    cfg.CheckPicture.Model,
+		},
+		// Gaslighting (unattended loop); empty prompt/command values are
+		// resolved to the shipped defaults both here and at use time.
+		"gaslighting": map[string]any{
+			"enabled":  gc.Enabled,
+			"prompt":   gc.Prompt,
+			"base_dir": gc.BaseDir,
+			"command":  gc.Command,
 		},
 	}
 }
@@ -365,6 +381,10 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		Providers            *[]model.ModelProvider `json:"providers"`
 		CheckPictureProvider *string                `json:"check_picture_provider"`
 		CheckPictureModel    *string                `json:"check_picture_model"`
+		GaslightingEnabled   *bool                  `json:"gaslighting_enabled"`
+		GaslightingPrompt    *string                `json:"gaslighting_prompt"`
+		GaslightingBaseDir   *string                `json:"gaslighting_base_dir"`
+		GaslightingCommand   *string                `json:"gaslighting_command"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeError(w, "invalid body", http.StatusBadRequest)
@@ -576,6 +596,36 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		if req.RootDirs != nil {
 			cfg.Sandbox.RootDirs = dirs
 		}
+
+		if req.GaslightingEnabled != nil {
+			cfg.Gaslighting.Enabled = *req.GaslightingEnabled
+		}
+		if req.GaslightingPrompt != nil {
+			prompt := strings.TrimSpace(*req.GaslightingPrompt)
+			if prompt == "" {
+				// Empty resets to the shipped default (same rule the
+				// loader applies — empty always MEANS default).
+				prompt = model.DefaultGaslightingPrompt
+			}
+			cfg.Gaslighting.Prompt = prompt
+		}
+		if req.GaslightingBaseDir != nil {
+			dir := strings.TrimSpace(*req.GaslightingBaseDir)
+			if dir != "" && !cfg.Sandbox.HasRootDir(dir) {
+				valErr = fmt.Errorf("gaslighting base dir not in configured root dirs")
+				return valErr
+			}
+			// "" = the sandbox default root dir (resolved at loop time,
+			// so adding root dirs later needs no config touch-up).
+			cfg.Gaslighting.BaseDir = dir
+		}
+		if req.GaslightingCommand != nil {
+			command := strings.TrimSpace(*req.GaslightingCommand)
+			if command == "" {
+				command = model.DefaultGaslightingCommand
+			}
+			cfg.Gaslighting.Command = command
+		}
 		return nil
 	})
 	if valErr != nil {
@@ -589,7 +639,7 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 
 	s.refreshLLMClient()
 	cfg := s.mcpMgr.Config()
-	log.Printf("[server] config_updated root_dirs=%q provider=%q model=%q providers=%d\n", cfg.Sandbox.RootDirs, cfg.Provider, cfg.Model, len(cfg.ModelProviders))
+	log.Printf("[server] config_updated root_dirs=%q provider=%q model=%q providers=%d gaslighting=%v\n", cfg.Sandbox.RootDirs, cfg.Provider, cfg.Model, len(cfg.ModelProviders), cfg.Gaslighting.Enabled)
 	s.writeJSON(w, s.configResponse())
 }
 

@@ -20,6 +20,10 @@ type Provider struct {
 	fileBlacklist  []string
 	rawShell       *model.RawShellConfig
 	rawShellWarned bool
+	// gaslightingEnabled reports (live, via the manager's config) whether
+	// the unattended gaslighting mode is on; it gates the run tool's
+	// time_out cap (see tools.go). nil = off.
+	gaslightingEnabled func() bool
 }
 
 func New(rootDir string) builtin.Provider {
@@ -39,6 +43,27 @@ func (p *Provider) SetRootDir(dir string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.rootDir = sandbox.ResolveRootDir(dir)
+}
+
+// SetGaslightingCheck installs the callback consulted by the run tool to
+// decide how a time_out above model.GaslightingMaxRunTimeout is treated
+// (clamped vs. refused). Set at wiring time by the MCP manager; reads the
+// live config on every call so toggling the mode is immediate.
+func (p *Provider) SetGaslightingCheck(fn func() bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gaslightingEnabled = fn
+}
+
+// gaslightingOn reports whether gaslighting is currently enabled.
+func (p *Provider) gaslightingOn() bool {
+	p.mu.RLock()
+	fn := p.gaslightingEnabled
+	p.mu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn()
 }
 
 func (p *Provider) getRootDir() string {

@@ -156,6 +156,72 @@
         });
         renderModelOptions();
         renderPicProviderOptions();
+        renderGaslightingSettings();
+    }
+
+    // ---- gaslighting (unattended loop) ----
+
+    function gaslightingCfg() {
+        return (backendConfig && backendConfig.gaslighting) || {};
+    }
+
+    function renderGaslightingSettings() {
+        var cb = document.getElementById('pref-gaslight');
+        if (!cb) return;
+        var g = gaslightingCfg();
+        cb.checked = !!g.enabled;
+        document.getElementById('pref-gaslight-prompt').value = g.prompt || '';
+        document.getElementById('pref-gaslight-cmd').value = g.command || '';
+
+        var dirSel = document.getElementById('pref-gaslight-dir');
+        var current = g.base_dir || '';
+        var dirs = rootDirs();
+        dirSel.innerHTML = '';
+        var defOpt = document.createElement('option');
+        defOpt.value = '';
+        defOpt.textContent = '(default: ' + (dirs[0] || './agent') + ')';
+        dirSel.appendChild(defOpt);
+        var matched = false;
+        dirs.forEach(function (d) {
+            var opt = document.createElement('option');
+            opt.value = d;
+            opt.textContent = d;
+            if (d === current) {
+                opt.selected = true;
+                matched = true;
+            }
+            dirSel.appendChild(opt);
+        });
+        // A base dir that is no longer a configured root dir (removed
+        // since) stays visible instead of silently pointing elsewhere;
+        // the backend falls back to the default at loop time.
+        if (current && !matched) {
+            var stale = document.createElement('option');
+            stale.value = current;
+            stale.textContent = current + ' (not in list)';
+            stale.selected = true;
+            dirSel.appendChild(stale);
+        }
+    }
+
+    function initGaslightingSettings() {
+        var cb = document.getElementById('pref-gaslight');
+        if (!cb) return;
+        cb.addEventListener('change', function () {
+            saveBackendSettings({gaslighting_enabled: this.checked});
+        });
+        document.getElementById('pref-gaslight-dir').addEventListener('change', function () {
+            saveBackendSettings({gaslighting_base_dir: this.value});
+        });
+        // prompt/command are free text: saving per keystroke would thrash
+        // config.json, so they persist on blur (an empty value resets to
+        // the shipped default, server-side).
+        document.getElementById('pref-gaslight-prompt').addEventListener('blur', function () {
+            saveBackendSettings({gaslighting_prompt: this.value});
+        });
+        document.getElementById('pref-gaslight-cmd').addEventListener('blur', function () {
+            saveBackendSettings({gaslighting_command: this.value});
+        });
     }
 
     function renderPicProviderOptions() {
@@ -493,6 +559,7 @@
         document.getElementById('pref-pic-model').addEventListener('change', function () {
             saveBackendSettings({check_picture_model: this.value});
         });
+        initGaslightingSettings();
         initRootDirSelector();
     }
 

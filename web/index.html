@@ -191,6 +191,30 @@
                     <select id="pref-pic-model"></select>
                 </label>
             </div>
+            <div class="pref-group">
+                <h4>Gaslighting (unattended loop)</h4>
+                <div class="pref-note" id="pref-gaslight-note">
+                    When the last running chat ends: spawn a fresh loop chat (prompt + base dir,
+                    auto-continue), or — if that chat never got a reply (dead key) — run the command.
+                    Interrupting a run breaks the loop.
+                </div>
+                <label class="pref-row">
+                    <span>Enable loop</span>
+                    <input id="pref-gaslight" type="checkbox">
+                </label>
+                <label class="pref-row">
+                    <span>Loop prompt</span>
+                    <textarea id="pref-gaslight-prompt" rows="4" title="Sent as the first user message of every loop chat; saved on blur. Empty resets to the default."></textarea>
+                </label>
+                <label class="pref-row">
+                    <span>Base dir</span>
+                    <select id="pref-gaslight-dir" title="Root dir of loop chats; empty = the sandbox default."></select>
+                </label>
+                <label class="pref-row">
+                    <span>Dead-key command</span>
+                    <input id="pref-gaslight-cmd" type="text" title="Executed (whitespace-split, no shell) when a chat ends without any reply; saved on blur. Empty resets to /usr/bin/shutdown.">
+                </label>
+            </div>
         </div>
     </div>
 </div>

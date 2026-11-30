@@ -58,7 +58,7 @@ ContextSize int // 最近一次请求的 prompt tokens，usage 事件到内存�
   mtime 倒序。
 - **`config.json`**（`model.MCPConfig`）：端口（默认 5234）、沙盒根目录列表、MCP 服务器、**工具审批表**（`approved_tools` /
   `manually_approved_tools`，格式 `"MCP名::工具名"`）、模型 provider 列表与当前选择、默认 system prompt、
-  `enable_coding_tools`、`auth_password`（可选访问密码：非空时除登录页/seed/favicon/assets 外全站鉴权——登录走**离散对数 PoW**：
+  `enable_coding_tools`、**`gaslighting`**（无人值守循环，§12，默认关）、`auth_password`（可选访问密码：非空时除登录页/seed/favicon/assets 外全站鉴权——登录走**离散对数 PoW**：
   `GET /api/login/seed` 下发 (n, m, challenge = n^h mod m, max_h)（n<m<2n，64-bit 安全素数故 PH 无效；h 均匀取自 [1, 1e11]，上界随 seed 公布——安全性只住在区间宽度里，指数下界是公开可平移的幻觉；服务端全局仅存一个 h，被正确提交即原子滚动，challenge 仅在滚动时用快速幂算一次；**滚 h 时 1/1000 概率连 n,m 一起重掷**——固定参数+有界指数的 DLP 可被彩虹表预计算（~30MB/分钟级构建/亚毫秒查询），1/1000 使表期望寿命仅 1000 次猜测、重建摊还成本高于现场求解，预计算不再划算），客户端 BSGS 后台可解（~31.6 万步/侧，实测 ~100ms，输入密码时正好算完），`POST /api/login` 需带 `{password, h}`——爆破者每猜一次都要重解一次 DLP；有人爆破期间合法用户无法登录属预期行为；登录失败响应总是附带最新 seed。成功换取 HttpOnly cookie（值为 hash(salt·password)，salt 随 PoW 参数每次启动随机：无状态，改密码即全员失效，重启亦全员失效，`/api/mcp/reload` 热生效），
   API/SSE 返回 JSON 401、页面请求 303 相对重定向（proxy 子路径友好）；非浏览器客户端走同一 `/api/login` 流程（Basic Auth 已移除——它是绕过 PoW 的免猜口子）；
   空 = 完全不鉴权）。
@@ -191,6 +191,8 @@ notify    chan struct{}      // 每次状态变化 close+换新，唤醒所有�
   **——有些工具（CLI）可能忽略中断，SSE 的 `idle` 才是权威停机信号。
 - 会话被删/改名时 `DropSession`（仅当不在跑）。删除、改名、换 rootdir、编辑/删除/插入消息、approve 等一切写操作都以"非推理中"
   为前提（409）。
+- **run 结束钩子**（`SetRunEndHook`）：run 完全落定后同步调用一次，携带 `{Title, Chat, Interrupted}`——gaslighting（§12）的全部
+  触发面。钩子里可以再 `StartInference`（新一轮 run），顺序仍是安全的：idle 广播先于钩子发出。
 
 ### 4.3 重入订阅协议（`GET /api/chat/stream?title=X`，SSE）
 
@@ -276,7 +278,8 @@ approved + manual 的工具会进 `GetAllowedTools()` 发给模型**。`reconcil
   `ext_blacklist` 挡二进制。
 - **AskUser**（内置）：`ask_user`，后端 CallTool 永远报错——它必须由前端处理（§3.4）。
 - **Coding**（内置，`enable_coding_tools` 开关）：`coding.json` 定义的 shell 别名工具 + 可选 `raw_shell` 真
-  shell（启用即关闭沙盒路径检查）。
+  shell（启用即关闭沙盒路径检查）。gaslighting 开启时 `run` 的 `time_out` 超 3600 直接拒跑报错（逼 agent 后台跑长任务、每小时回来看
+  进度，§12.3）；关闭时任意值照旧。
 
 ---
 
@@ -300,7 +303,7 @@ approved + manual 的工具会进 `GetAllowedTools()` 发给模型**。`reconcil
 |--------------------------------------------------------|------------------------------------------------------|
 | `GET /login` · `GET /api/login/seed` · `POST /api/login` | 登录页 / PoW 种子 (n, m, challenge) / `{password, h}` 换 cookie（`auth_password` 非空时，§2） |
 | `GET/PUT /api/mode`                                    | 全局模式（readonly/writable/sudo）                         |
-| `GET/PUT /api/config`                                  | root_dirs / provider / model                         |
+| `GET/PUT /api/config`                                  | root_dirs / provider / model / check_picture / **gaslighting**（§12）                |
 | `GET /api/chats` · `POST /api/chats`                   | 列表（带 running 标记）· 新建（可带 root_dir，注入 default_prompt）  |
 | `GET/DELETE /api/chats/{title}`                        | 读（带 `saved_pos`/`running`，与会话锁一致快照）· 删（→回收站，推理中 409） |
 | `POST .../dupe` · `PUT .../rename` · `PUT .../rootdir` | 复制 · 改名 · 换根目录（均拒推理中）                                |
@@ -331,3 +334,53 @@ ask_user）、`ApproveAll`（manual→自动）、`ContinueOnInvalid`（无效�
 4. **中断是协作式 + SSE 权威**：前端不猜，等 `idle`。
 5. **编辑保持不变量**：writable 模式的所有级联/补登都是为了让"编辑后的历史仍然能 continue"；sudo 则把责任交还给人。
 6. **复杂性守恒**（`main.go` 碎碎念）：这些机制中的每一个，都是"可打断可重入"这一硬约束逼出来的，砍不掉。
+
+---
+
+## 12. Gaslighting（无人值守循环）
+
+> “我会希望人能离开服务器，去干点别的事情，比如说睡觉。”——本节的存在理由。
+
+### 12.1 配置（`config.json` → `model.GaslightingConfig`）
+
+| 字段        | 默认                                    | 含义                                                |
+|-----------|---------------------------------------|---------------------------------------------------|
+| `enabled` | `false`                               | 总开关（Preferences / `PUT /api/config` 实时生效）              |
+| `prompt`  | `推进pwd中的项目，或者找点你觉得有意义的事情做，…` | 每个循环对话的第一条 user 消息（run input）                  |
+| `base_dir`| `""`                                  | 循环对话的 root dir；空 = 沙盒默认；失效条目回落默认（同 chat rootdir 语义） |
+| `command` | `/usr/bin/shutdown`                   | dead-key 分支执行的命令（按空白切 argv，**不走 shell**，30s 超时）    |
+
+空 prompt/command 一律解析为出厂默认（loader 物化进 config.json，遵循“可发现旋钮”约定）。
+
+### 12.2 触发：run 结束钩子（`engine.RunEndInfo`）
+
+`StreamEngine.SetRunEndHook`：run goroutine 在**完全落定**之后（running=false、final save、status 广播、cancel）同步调用钩子，携带
+`{Title, Chat(==磁盘态), Interrupted}`。`server/gaslighting.go` 的 `onRunEnd` 决策树：
+
+1. 关 → 不动。
+2. **被中断 → 不动**。中断意味着有人在场；停止按钮必须是终止循环的可靠手段，而不是“看它再生成一个对话”。
+3. 服务器上**还有别的对话在跑 → 不动**（“最后一段 running 对话”条件；由 gaslighter 互斥锁 + running 集合检查把并发的两个 run 结束收束成一个）。
+4. **末条消息仍是初始消息**（磁盘视角：从头到尾没有产生任何 assistant/tool 消息）→ **执行 command**。这是“key 没钱了”之类的**首轮致命错误**的磁盘签名——error 事件永不落盘、失败的 assistant 占位被回滚（§3.3），内存视角对应一个 error 事件，磁盘视角只能是原样。停机即停账。
+5. 否则 → **新建对话、注入默认 system prompt、设置 root dir、以 prompt 为 input `StartInference(auto_continue=true)`**。该 run 结束时钩子再次触发——循环。每轮一个全新对话，上下文不会滚雪球。
+
+第 4→5 的自校正性：中途失败（非首轮、非致命）的对话走 5，新对话首轮即失败则走 4——循环最多多绕半圈就会正确停机。
+
+### 12.3 run 工具的 timeout 上限（`builtin/coding`）
+
+`time_out > 3600`（`model.GaslightingMaxRunTimeout`）时：
+
+- **gaslighting 关**：**原始行为照旧，任意值都允许**（36000s 也行）——人在场，爱等多久等多久；
+- **gaslighting 开**：**不执行命令、不钳制**，直接返回
+  `Error: timeout shall not exceed 3600 seconds while gaslighting (unattended mode) is enabled; …`
+  ，并引导模型把长任务放到后台、轮询进度。
+
+刻意不钳制而是报错：被放养过夜的 agent 很自然会甩出一个 2-3 小时的训练任务然后**失明地阻塞**在上面；硬上限逼它把长任务 `nohup`/后台化、
+**最多每小时回来检查一次进度**（报错文本也这么引导，模型能自我修正而不是原样重试）。
+
+Coding provider 经 `SetGaslightingCheck` 回调**每次调用实时读** manager 配置，开关无需重启/reload。
+
+### 12.4 前端
+
+Preferences 面板新增 "Gaslighting (unattended loop)" 组：启用开关、循环 prompt（blur 保存）、base dir 下拉（root_dirs + default）、
+dead-key 命令输入框。均走既有 `GET/PUT /api/config`（`gaslighting_enabled` / `gaslighting_prompt` / `gaslighting_base_dir` /
+`gaslighting_command`，base dir 必须在已配置 root dirs 里，空值重置为默认）。

@@ -1,6 +1,72 @@
 package model
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
+
+// Gaslighting (a.k.a. looping) knobs: when enabled and the LAST running chat
+// on the server ends, the server either spawns a fresh loop chat (prompt +
+// base dir, auto-continue) or — when that chat never got a single assistant
+// or tool message (the disk view of "the key ran out of money") — executes
+// Command to stop paying for an idle box. All fields are serialized even
+// when empty so users discover the knob in config.json.
+type GaslightingConfig struct {
+	Enabled bool `json:"enabled"`
+	// Prompt is sent as the first user message of every loop chat.
+	Prompt string `json:"prompt"`
+	// BaseDir is the root dir of loop chats; empty = the sandbox default.
+	BaseDir string `json:"base_dir"`
+	// Command is executed (argv-split on spaces, no shell) when the
+	// conversation made no progress — key dead / fatal upstream error.
+	Command string `json:"command"`
+}
+
+const (
+	// DefaultGaslightingPrompt instructs an unattended agent to keep
+	// pushing the project in pwd (or something else worthwhile) and, as
+	// an escape hatch, to shut the server down itself.
+	DefaultGaslightingPrompt = "推进pwd中的项目，或者找点你觉得有意义的事情做，或者执行/usr/bin/shutdown以关闭服务器并停止计费"
+	// DefaultGaslightingCommand powers the dead-key branch: stop the box,
+	// stop the billing.
+	DefaultGaslightingCommand = "/usr/bin/shutdown"
+	// GaslightingMaxRunTimeout caps the run tool's time_out (seconds)
+	// WHILE gaslighting is on. A larger value is refused outright, not
+	// clamped: the point of the cap is to force an unattended agent to
+	// start long jobs in the background and check their progress at
+	// most hourly, instead of blocking blind on a 2-3h training run.
+	// With gaslighting off the original behavior applies — any timeout
+	// is accepted, a human is watching the run.
+	GaslightingMaxRunTimeout = 3600
+)
+
+// EffectiveGaslighting resolves the empty-string fields to their defaults:
+// an unset prompt/command must never disable the corresponding branch
+// silently, it falls back to the shipped default instead.
+func (c *MCPConfig) EffectiveGaslighting() GaslightingConfig {
+	g := c.Gaslighting
+	if strings.TrimSpace(g.Prompt) == "" {
+		g.Prompt = DefaultGaslightingPrompt
+	}
+	if strings.TrimSpace(g.Command) == "" {
+		g.Command = DefaultGaslightingCommand
+	}
+	return g
+}
+
+// NormalizeGaslighting fills the empty prompt/command of a loaded config
+// with the shipped defaults (empty always MEANS default, both here and at
+// use time via EffectiveGaslighting) and reports whether anything changed,
+// so a config.json written before the feature existed gets the knobs
+// materialized on first load — the discover-the-knob convention shared by
+// check_picture and auth_password.
+func (c *MCPConfig) NormalizeGaslighting() bool {
+	effective := c.EffectiveGaslighting()
+	changed := effective.Prompt != c.Gaslighting.Prompt || effective.Command != c.Gaslighting.Command
+	c.Gaslighting.Prompt = effective.Prompt
+	c.Gaslighting.Command = effective.Command
+	return changed
+}
 
 type MCPConfig struct {
 	Port                  int             `json:"port"`
@@ -27,6 +93,9 @@ type MCPConfig struct {
 	// default) means no auth at all. Serialized even when empty so users
 	// discover the knob in config.json.
 	AuthPassword string `json:"auth_password"`
+	// Gaslighting holds the unattended-loop configuration (see
+	// GaslightingConfig). Disabled by default.
+	Gaslighting GaslightingConfig `json:"gaslighting"`
 }
 
 type ModelProvider struct {

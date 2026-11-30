@@ -333,6 +333,9 @@ func TestLoadConfig_ExistingRootDirsUntouched(t *testing.T) {
 	cfg := &model.MCPConfig{
 		Sandbox: model.SandboxConfig{RootDirs: []string{"./real", "./agent"}},
 	}
+	// Gaslighting defaults already materialized (a config written by a
+	// current build): load must not rewrite anything.
+	cfg.NormalizeGaslighting()
 	if err := SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -348,5 +351,55 @@ func TestLoadConfig_ExistingRootDirsUntouched(t *testing.T) {
 	after, _ := os.ReadFile(configPath)
 	if string(before) != string(after) {
 		t.Errorf("config with all-existing root dirs must not be rewritten")
+	}
+}
+
+// A config.json written before gaslighting existed carries no "gaslighting"
+// key; loading it must materialize the shipped prompt/command (disabled by
+// default) and persist them back, per the discover-the-knob convention.
+func TestLoadConfig_MaterializesGaslightingDefaults(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	os.Chdir(tmpDir)
+	defer os.Chdir(origDir)
+
+	if err := SaveConfig(&model.MCPConfig{DefaultPrompt: "sys"}); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.Gaslighting.Enabled {
+		t.Errorf("gaslighting must stay disabled by default")
+	}
+	if cfg.Gaslighting.Prompt != model.DefaultGaslightingPrompt {
+		t.Errorf("prompt not materialized: %q", cfg.Gaslighting.Prompt)
+	}
+	if cfg.Gaslighting.Command != model.DefaultGaslightingCommand {
+		t.Errorf("command not materialized: %q", cfg.Gaslighting.Command)
+	}
+	raw, _ := os.ReadFile(configPath)
+	if !strings.Contains(string(raw), `"gaslighting"`) || !strings.Contains(string(raw), `/usr/bin/shutdown`) {
+		t.Errorf("gaslighting defaults not persisted to config.json:\n%s", raw)
+	}
+}
+
+// The brand-new-config path (no config.json at all) ships the same defaults.
+func TestLoadConfig_NotExistHasGaslightingDefaults(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	os.Chdir(tmpDir)
+	defer os.Chdir(origDir)
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.Gaslighting.Enabled {
+		t.Errorf("gaslighting must default to disabled")
+	}
+	if cfg.Gaslighting.Prompt != model.DefaultGaslightingPrompt || cfg.Gaslighting.Command != model.DefaultGaslightingCommand {
+		t.Errorf("fresh config must ship the gaslighting defaults, got %+v", cfg.Gaslighting)
 	}
 }

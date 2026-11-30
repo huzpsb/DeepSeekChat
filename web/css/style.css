@@ -1483,13 +1483,29 @@ html, body {
 }
 
 .pref-row input[type="text"],
-.pref-row select {
+.pref-row select,
+.pref-row textarea {
     background: var(--bg-primary);
     color: var(--text-primary);
     border: 1px solid var(--border);
     border-radius: 3px;
     padding: 3px 6px;
     font-size: 12px;
+}
+
+.pref-row textarea {
+    flex: 1;
+    min-width: 0;
+    resize: vertical;
+    font-family: inherit;
+    line-height: 1.4;
+}
+
+.pref-note {
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.5;
+    margin-bottom: 8px;
 }
 
 #version-overlay {

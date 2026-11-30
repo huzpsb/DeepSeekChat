@@ -35,6 +35,12 @@ func LoadConfig() (*model.MCPConfig, error) {
 	if normalizeCheckPictureSelection(cfg) {
 		changed = true
 	}
+	// Materialize the gaslighting defaults (prompt/command) into older
+	// config.json files so the knobs are discoverable; empty always means
+	// default, so a hand-edited blank also converges.
+	if cfg.NormalizeGaslighting() {
+		changed = true
+	}
 	// Root dirs that no longer exist on disk must not be silently
 	// recreated by the sandbox provider: drop them from the list instead.
 	// The builtin default ("./agent") is exempt — it is the guaranteed
@@ -191,6 +197,13 @@ func defaultConfig() *model.MCPConfig {
 		// deepseek-flash first, so the explicit default matches what an
 		// empty selection would resolve to anyway.
 		CheckPicture: model.CheckPictureConfig{Provider: "deepseek", Model: "deepseek-flash"},
+		// Gaslighting (unattended loop) is OFF by default; its prompt and
+		// dead-key command default to the shipped values, base_dir stays
+		// empty (= sandbox default root dir).
+		Gaslighting: model.GaslightingConfig{
+			Prompt:  model.DefaultGaslightingPrompt,
+			Command: model.DefaultGaslightingCommand,
+		},
 	}
 }
 

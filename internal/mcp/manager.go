@@ -107,6 +107,15 @@ func (m *Manager) LoadAndConnect() error {
 
 	if m.config.EnableCodingTools {
 		cp := coding.New(rootDir)
+		// The run tool's timeout cap needs to know whether the unattended
+		// gaslighting mode is on. Resolved live from the config on every
+		// call, so the Preferences toggle applies without a restart or
+		// Reload (mirrors the sandbox provider's picture-agent resolver).
+		cp.(*coding.Provider).SetGaslightingCheck(func() bool {
+			m.mu.RLock()
+			defer m.mu.RUnlock()
+			return m.config.Gaslighting.Enabled
+		})
 		if err := m.registerBuiltin(cp); err != nil {
 			log.Printf("Builtin [Coding] init failed: %v", err)
 		}

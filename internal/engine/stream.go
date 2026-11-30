@@ -40,6 +40,15 @@ type StreamEngine struct {
 	mu       sync.Mutex
 	sessions map[string]*Session
 
+	// runEndHook (optional) is invoked exactly once per finished run,
+	// after the session has fully committed the end state: running=false,
+	// the final save done, the status broadcast sent. It runs on the run
+	// goroutine and may block; it may also start new runs (that is its
+	// whole purpose — gaslighting). The chat handed over is the
+	// in-memory chat the run operated on, which the final save has just
+	// made identical to the disk file.
+	runEndHook func(RunEndInfo)
+
 	// global running-state broadcast: statusVersion is bumped (and
 	// statusNotify closed & replaced) every time any session's running
 	// flag changes, so status subscribers can watch all chats at once.
@@ -49,6 +58,29 @@ type StreamEngine struct {
 	mode   string
 	mcpMgr cont.ToolExecutor
 	client *llm.Client
+}
+
+// RunEndInfo describes a finished inference run for the run-end hook.
+type RunEndInfo struct {
+	Title string
+	// Chat is the post-run, post-save in-memory state (== disk file).
+	Chat *model.Chat
+	// Interrupted reports whether this run ended via RequestInterrupt.
+	// A human intervened, so unattended automation must not react.
+	Interrupted bool
+}
+
+// SetRunEndHook registers fn as the run-end hook (see StreamEngine).
+func (e *StreamEngine) SetRunEndHook(fn func(RunEndInfo)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.runEndHook = fn
+}
+
+func (e *StreamEngine) runEndHookFn() func(RunEndInfo) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.runEndHook
 }
 
 func Init(client *llm.Client, executor cont.ToolExecutor) *StreamEngine {
@@ -290,6 +322,7 @@ func (e *StreamEngine) run(sess *Session, ctx context.Context, cancel context.Ca
 
 	defer func() {
 		sess.mu.Lock()
+		wasInterrupted := sess.interrupt
 		if r := recover(); r != nil {
 			log.Printf("[stream] goroutine_panic title=%q panic=%v\n", title, r)
 			sess.events = append(sess.events, cont.ContinueEvent{
@@ -313,6 +346,12 @@ func (e *StreamEngine) run(sess *Session, ctx context.Context, cancel context.Ca
 		// broadcast after releasing sess.mu to keep the e.mu -> sess.mu order
 		e.broadcastStatus()
 		cancel()
+		// The run is fully committed (idle broadcast already sent); the
+		// hook may react by starting another run or shutting the box
+		// down. Runs on this goroutine: nothing waits on it anymore.
+		if hook := e.runEndHookFn(); hook != nil {
+			hook(RunEndInfo{Title: title, Chat: chat, Interrupted: wasInterrupted})
+		}
 	}()
 
 	// save persists the chat at a message boundary and advances savedPos.

@@ -450,7 +450,8 @@ body {
 .tool-call-args-table textarea,
 .message.editing textarea,
 .pref-row input[type="text"],
-.pref-row select {
+.pref-row select,
+.pref-row textarea {
     background: var(--input-bg);
     border-radius: var(--radius-sm);
     transition: border-color var(--transition), box-shadow var(--transition),
@@ -466,7 +467,8 @@ body {
 .tool-call-args-table input[type="number"]:focus,
 .tool-call-args-table textarea:focus,
 .pref-row input[type="text"]:focus,
-.pref-row select:focus {
+.pref-row select:focus,
+.pref-row textarea:focus {
     background: #ffffff;
     border-color: var(--accent);
     box-shadow: var(--ring-accent);
