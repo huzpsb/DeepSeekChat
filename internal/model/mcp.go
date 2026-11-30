@@ -8,17 +8,22 @@ import (
 // Gaslighting (a.k.a. looping) knobs: when enabled and the LAST running chat
 // on the server ends, the server either spawns a fresh loop chat (prompt +
 // base dir, auto-continue) or — when that chat never got a single assistant
-// or tool message (the disk view of "the key ran out of money") — executes
-// Command to stop paying for an idle box. All fields are serialized even
-// when empty so users discover the knob in config.json.
+// or tool message (the disk view of "the key ran out of money") — takes the
+// dead-key action: run Command, or — when Command is empty — terminate the
+// process itself. All fields are serialized even when empty so users
+// discover the knob in config.json.
 type GaslightingConfig struct {
 	Enabled bool `json:"enabled"`
-	// Prompt is sent as the first user message of every loop chat.
+	// Prompt is sent as the first user message of every loop chat; an
+	// empty value resolves to DefaultGaslightingPrompt.
 	Prompt string `json:"prompt"`
 	// BaseDir is the root dir of loop chats; empty = the sandbox default.
 	BaseDir string `json:"base_dir"`
 	// Command is executed (argv-split on spaces, no shell) when the
 	// conversation made no progress — key dead / fatal upstream error.
+	// Empty is a MEANINGFUL value: the server process terminates itself
+	// (see gaslighter.defaultSelfTerminate) — no default fallback, so a
+	// deliberately cleared field is not clobbered on reload.
 	Command string `json:"command"`
 }
 
@@ -40,31 +45,28 @@ const (
 	GaslightingMaxRunTimeout = 3600
 )
 
-// EffectiveGaslighting resolves the empty-string fields to their defaults:
-// an unset prompt/command must never disable the corresponding branch
-// silently, it falls back to the shipped default instead.
+// EffectiveGaslighting resolves an empty Prompt to the shipped default —
+// an unset prompt must never silently disable the loop branch. The Command
+// is returned VERBATIM: empty is the deliberate "process self-termination"
+// selector (resolved by the gaslighter), not a missing value to paper over.
 func (c *MCPConfig) EffectiveGaslighting() GaslightingConfig {
 	g := c.Gaslighting
 	if strings.TrimSpace(g.Prompt) == "" {
 		g.Prompt = DefaultGaslightingPrompt
 	}
-	if strings.TrimSpace(g.Command) == "" {
-		g.Command = DefaultGaslightingCommand
-	}
 	return g
 }
 
-// NormalizeGaslighting fills the empty prompt/command of a loaded config
-// with the shipped defaults (empty always MEANS default, both here and at
-// use time via EffectiveGaslighting) and reports whether anything changed,
-// so a config.json written before the feature existed gets the knobs
+// NormalizeGaslighting materializes the default PROMPT of a loaded config
+// (empty always MEANS default) and reports whether anything changed, so a
+// config.json written before the feature existed gets the knob
 // materialized on first load — the discover-the-knob convention shared by
-// check_picture and auth_password.
+// check_picture and auth_password. The command is never touched: its empty
+// value means "self-terminate" and must survive a reload.
 func (c *MCPConfig) NormalizeGaslighting() bool {
 	effective := c.EffectiveGaslighting()
-	changed := effective.Prompt != c.Gaslighting.Prompt || effective.Command != c.Gaslighting.Command
+	changed := effective.Prompt != c.Gaslighting.Prompt
 	c.Gaslighting.Prompt = effective.Prompt
-	c.Gaslighting.Command = effective.Command
 	return changed
 }
 

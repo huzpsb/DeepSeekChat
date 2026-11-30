@@ -214,8 +214,9 @@
             saveBackendSettings({gaslighting_base_dir: this.value});
         });
         // prompt/command are free text: saving per keystroke would thrash
-        // config.json, so they persist on blur (an empty value resets to
-        // the shipped default, server-side).
+        // config.json, so they persist on blur. Server-side an empty
+        // prompt resets to the shipped default, while an empty command
+        // means "the process terminates itself" (dead-key self-kill).
         document.getElementById('pref-gaslight-prompt').addEventListener('blur', function () {
             saveBackendSettings({gaslighting_prompt: this.value});
         });

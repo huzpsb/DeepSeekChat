@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,10 @@ func setupGaslighterTest(t *testing.T) (*gaslighter, *engine.StreamEngine, *mcp.
 
 	e := engine.Init(llm.NewClient("http://127.0.0.1:1", "test-key", "mock"), nil)
 	g := newGaslighter(e, mgr)
+	// Safety first: with an empty gaslighting command the real default
+	// would os.Exit the TEST binary. Tests that care install their own
+	// recorder via stubSelfTerminate.
+	g.selfTerminate = func() {}
 	e.SetRunEndHook(g.onRunEnd)
 	return g, e, mgr
 }
@@ -64,6 +69,13 @@ func stubCommand(g *gaslighter) chan string {
 		ch <- strings.TrimSpace(name + " " + strings.Join(args, " "))
 		return nil
 	}
+	return ch
+}
+
+// stubSelfTerminate replaces the process suicide with a channel recorder.
+func stubSelfTerminate(g *gaslighter) chan string {
+	ch := make(chan string, 1)
+	g.selfTerminate = func() { ch <- "self_terminated" }
 	return ch
 }
 
@@ -169,26 +181,39 @@ func TestGaslighter_DeadKeyExecutesCommand(t *testing.T) {
 	}
 }
 
-// Empty command config falls back to the shipped /usr/bin/shutdown.
-func TestGaslighter_DeadKeyDefaultCommand(t *testing.T) {
-	g, _, mgr := setupGaslighterTest(t)
-	ch := stubCommand(g)
-	_ = mgr.UpdateConfig(func(cfg *model.MCPConfig) error {
-		cfg.Gaslighting.Command = ""
-		return nil
-	})
-	chat := initialOnlyChat("orig")
-	storage.SaveChat(chat)
+// An empty (or whitespace-only) command selects process self-termination
+// instead of running anything: /usr/bin/shutdown needs root and may simply
+// fail, a Go process killing itself always works. Nothing is executed and
+// no loop chat is spawned — the process is about to die anyway.
+func TestGaslighter_DeadKeyEmptyCommandSelfTerminates(t *testing.T) {
+	for _, command := range []string{"", "   "} {
+		t.Run("command="+strconv.Quote(command), func(t *testing.T) {
+			g, _, mgr := setupGaslighterTest(t)
+			execCh := stubCommand(g)
+			killCh := stubSelfTerminate(g)
+			_ = mgr.UpdateConfig(func(cfg *model.MCPConfig) error {
+				cfg.Gaslighting.Command = command
+				return nil
+			})
+			chat := initialOnlyChat("orig")
+			storage.SaveChat(chat)
 
-	g.onRunEnd(engine.RunEndInfo{Title: "orig", Chat: chat})
+			g.onRunEnd(engine.RunEndInfo{Title: "orig", Chat: chat})
 
-	select {
-	case got := <-ch:
-		if got != model.DefaultGaslightingCommand {
-			t.Fatalf("default command: got %q, want %q", got, model.DefaultGaslightingCommand)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("default dead-key command was not executed")
+			select {
+			case <-killCh:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("empty command must self-terminate the process")
+			}
+			select {
+			case got := <-execCh:
+				t.Fatalf("no command must be executed for an empty command, got %q", got)
+			default:
+			}
+			if titles := chatTitles(); len(titles) != 1 {
+				t.Fatalf("self-termination must not spawn a loop chat, got %v", titles)
+			}
+		})
 	}
 }
 
@@ -490,7 +515,9 @@ func TestConfigAPI_Gaslighting(t *testing.T) {
 		return w
 	}
 
-	// defaults: disabled, defaults materialized by the loader
+	// defaults: disabled, prompt materialized by the loader; an empty
+	// command is the self-kill selector, not a missing value — the
+	// loader must not backfill /usr/bin/shutdown into it.
 	cfg := get()
 	g, ok := cfg["gaslighting"].(map[string]any)
 	if !ok {
@@ -499,11 +526,11 @@ func TestConfigAPI_Gaslighting(t *testing.T) {
 	if g["enabled"] != false {
 		t.Errorf("gaslighting must default to disabled, got %v", g["enabled"])
 	}
-	if g["command"] != model.DefaultGaslightingCommand {
-		t.Errorf("default command: got %v", g["command"])
-	}
 	if s, _ := g["prompt"].(string); s != model.DefaultGaslightingPrompt {
 		t.Errorf("default prompt: got %q", s)
+	}
+	if c, _ := g["command"].(string); c != "" {
+		t.Errorf("empty command must stay empty (self-kill), got %q", c)
 	}
 
 	// enable + customize (root dir added in the same request so base_dir
@@ -533,14 +560,18 @@ func TestConfigAPI_Gaslighting(t *testing.T) {
 		t.Fatalf("unknown base dir must 400, got %d %s", w.Code, w.Body.String())
 	}
 
-	// empty prompt/command reset to the defaults
+	// empty prompt resets to the default; an empty command is stored
+	// verbatim as the self-kill selector
 	w = put(`{"gaslighting_prompt": "", "gaslighting_command": ""}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("PUT reset: %d %s", w.Code, w.Body.String())
 	}
 	cfg = get()
 	g = cfg["gaslighting"].(map[string]any)
-	if g["prompt"] != model.DefaultGaslightingPrompt || g["command"] != model.DefaultGaslightingCommand {
-		t.Fatalf("empty values must reset to defaults, got %v", g)
+	if g["prompt"] != model.DefaultGaslightingPrompt {
+		t.Fatalf("empty prompt must reset to the default, got %v", g)
+	}
+	if c, _ := g["command"].(string); c != "" {
+		t.Fatalf("empty command must stay empty (self-kill), got %q", c)
 	}
 }

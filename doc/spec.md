@@ -348,9 +348,9 @@ ask_user）、`ApproveAll`（manual→自动）、`ContinueOnInvalid`（无效�
 | `enabled` | `false`                               | 总开关（Preferences / `PUT /api/config` 实时生效）              |
 | `prompt`  | `推进pwd中的项目，或者找点你觉得有意义的事情做，…` | 每个循环对话的第一条 user 消息（run input）                  |
 | `base_dir`| `""`                                  | 循环对话的 root dir；空 = 沙盒默认；失效条目回落默认（同 chat rootdir 语义） |
-| `command` | `/usr/bin/shutdown`                   | dead-key 分支执行的命令（按空白切 argv，**不走 shell**，30s 超时）    |
+| `command` | `/usr/bin/shutdown`                   | dead-key 分支执行的命令（按空白切 argv，**不走 shell**，30s 超时）；**空 = 进程自杀**（log 后 `exit 0`） |
 
-空 prompt/command 一律解析为出厂默认（loader 物化进 config.json，遵循“可发现旋钮”约定）。
+空 prompt 解析为出厂默认（loader 物化进 config.json，遵循“可发现旋钮”约定）；**空 command 是有语义的取值（进程自杀）**，绝不回填默认——`/usr/bin/shutdown` 需要 root、可能执行失败，进程自杀总是可行的。
 
 ### 12.2 触发：run 结束钩子（`engine.RunEndInfo`）
 
@@ -360,7 +360,7 @@ ask_user）、`ApproveAll`（manual→自动）、`ContinueOnInvalid`（无效�
 1. 关 → 不动。
 2. **被中断 → 不动**。中断意味着有人在场；停止按钮必须是终止循环的可靠手段，而不是“看它再生成一个对话”。
 3. 服务器上**还有别的对话在跑 → 不动**（“最后一段 running 对话”条件；由 gaslighter 互斥锁 + running 集合检查把并发的两个 run 结束收束成一个）。
-4. **末条消息仍是初始消息**（磁盘视角：从头到尾没有产生任何 assistant/tool 消息）→ **执行 command**。这是“key 没钱了”之类的**首轮致命错误**的磁盘签名——error 事件永不落盘、失败的 assistant 占位被回滚（§3.3），内存视角对应一个 error 事件，磁盘视角只能是原样。停机即停账。
+4. **末条消息仍是初始消息**（磁盘视角：从头到尾没有产生任何 assistant/tool 消息）→ **执行 dead-key 动作**：command 非空则执行之；**空则进程自杀**（log 后 `exit 0`，非 panic 路径的 1）。这是“key 没钱了”之类的**首轮致命错误**的磁盘签名——error 事件永不落盘、失败的 assistant 占位被回滚（§3.3），内存视角对应一个 error 事件，磁盘视角只能是原样。停机即停账。
 5. 否则 → **新建对话、注入默认 system prompt、设置 root dir、以 prompt 为 input `StartInference(auto_continue=true)`**。该 run 结束时钩子再次触发——循环。每轮一个全新对话，上下文不会滚雪球。
 
 第 4→5 的自校正性：中途失败（非首轮、非致命）的对话走 5，新对话首轮即失败则走 4——循环最多多绕半圈就会正确停机。
@@ -371,7 +371,7 @@ ask_user）、`ApproveAll`（manual→自动）、`ContinueOnInvalid`（无效�
 
 - **gaslighting 关**：**原始行为照旧，任意值都允许**（36000s 也行）——人在场，爱等多久等多久；
 - **gaslighting 开**：**不执行命令、不钳制**，直接返回
-  `Error: timeout shall not exceed 3600 seconds while gaslighting (unattended mode) is enabled; …`
+  `Error: timeout shall not exceed 3600 seconds; …`
   ，并引导模型把长任务放到后台、轮询进度。
 
 刻意不钳制而是报错：被放养过夜的 agent 很自然会甩出一个 2-3 小时的训练任务然后**失明地阻塞**在上面；硬上限逼它把长任务 `nohup`/后台化、
@@ -383,4 +383,4 @@ Coding provider 经 `SetGaslightingCheck` 回调**每次调用实时读** manage
 
 Preferences 面板新增 "Gaslighting (unattended loop)" 组：启用开关、循环 prompt（blur 保存）、base dir 下拉（root_dirs + default）、
 dead-key 命令输入框。均走既有 `GET/PUT /api/config`（`gaslighting_enabled` / `gaslighting_prompt` / `gaslighting_base_dir` /
-`gaslighting_command`，base dir 必须在已配置 root dirs 里，空值重置为默认）。
+`gaslighting_command`，base dir 必须在已配置 root dirs 里；空 prompt 重置默认，**空 command=自杀**原样存储）。

@@ -603,8 +603,8 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		if req.GaslightingPrompt != nil {
 			prompt := strings.TrimSpace(*req.GaslightingPrompt)
 			if prompt == "" {
-				// Empty resets to the shipped default (same rule the
-				// loader applies — empty always MEANS default).
+				// Empty prompt resets to the shipped default (same rule
+				// the loader applies — empty always MEANS default).
 				prompt = model.DefaultGaslightingPrompt
 			}
 			cfg.Gaslighting.Prompt = prompt
@@ -620,11 +620,10 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 			cfg.Gaslighting.BaseDir = dir
 		}
 		if req.GaslightingCommand != nil {
-			command := strings.TrimSpace(*req.GaslightingCommand)
-			if command == "" {
-				command = model.DefaultGaslightingCommand
-			}
-			cfg.Gaslighting.Command = command
+			// Stored verbatim: an empty command is the deliberate
+			// "process self-termination" selector (see gaslighter), not
+			// a missing value to reset to the default.
+			cfg.Gaslighting.Command = strings.TrimSpace(*req.GaslightingCommand)
 		}
 		return nil
 	})

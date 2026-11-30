@@ -35,9 +35,10 @@ func LoadConfig() (*model.MCPConfig, error) {
 	if normalizeCheckPictureSelection(cfg) {
 		changed = true
 	}
-	// Materialize the gaslighting defaults (prompt/command) into older
-	// config.json files so the knobs are discoverable; empty always means
-	// default, so a hand-edited blank also converges.
+	// Materialize the gaslighting default PROMPT into older config.json
+	// files so the knob is discoverable. The command is deliberately NOT
+	// backfilled: its empty value selects process self-termination and
+	// must survive reloads untouched.
 	if cfg.NormalizeGaslighting() {
 		changed = true
 	}

@@ -355,8 +355,10 @@ func TestLoadConfig_ExistingRootDirsUntouched(t *testing.T) {
 }
 
 // A config.json written before gaslighting existed carries no "gaslighting"
-// key; loading it must materialize the shipped prompt/command (disabled by
-// default) and persist them back, per the discover-the-knob convention.
+// key; loading it must materialize the shipped PROMPT (disabled by default)
+// and persist it back, per the discover-the-knob convention. The command is
+// deliberately NOT backfilled: its empty value selects process
+// self-termination and must survive reloads.
 func TestLoadConfig_MaterializesGaslightingDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	origDir, _ := os.Getwd()
@@ -376,12 +378,12 @@ func TestLoadConfig_MaterializesGaslightingDefaults(t *testing.T) {
 	if cfg.Gaslighting.Prompt != model.DefaultGaslightingPrompt {
 		t.Errorf("prompt not materialized: %q", cfg.Gaslighting.Prompt)
 	}
-	if cfg.Gaslighting.Command != model.DefaultGaslightingCommand {
-		t.Errorf("command not materialized: %q", cfg.Gaslighting.Command)
+	if cfg.Gaslighting.Command != "" {
+		t.Errorf("command must not be backfilled (empty = self-kill selector), got %q", cfg.Gaslighting.Command)
 	}
 	raw, _ := os.ReadFile(configPath)
-	if !strings.Contains(string(raw), `"gaslighting"`) || !strings.Contains(string(raw), `/usr/bin/shutdown`) {
-		t.Errorf("gaslighting defaults not persisted to config.json:\n%s", raw)
+	if !strings.Contains(string(raw), `"gaslighting"`) {
+		t.Errorf("gaslighting section not persisted to config.json:\n%s", raw)
 	}
 }
 

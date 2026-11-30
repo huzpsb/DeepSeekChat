@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -28,8 +29,9 @@ const gaslightCommandTimeout = 30 * time.Second
 //   - the chat never progressed (its last message is still the initial one —
 //     the disk view of "the key ran out of money" / a fatal upstream error,
 //     since error events are never persisted and the assistant placeholder
-//     is rolled back): execute the configured command, default
-//     /usr/bin/shutdown — stop paying for an idle box;
+//     is rolled back): take the dead-key action — run the configured
+//     command (default /usr/bin/shutdown), or, when the command is empty,
+//     kill the process itself — stop paying for an idle box;
 //   - otherwise: create a fresh chat, set its root dir, send the configured
 //     prompt with auto-continue, and let it run. When that run ends the hook
 //     fires again — the loop. A fresh chat per round keeps the context from
@@ -48,11 +50,16 @@ type gaslighter struct {
 	mgr    *mcp.Manager
 	// execCommand runs the dead-key command; overridable in tests.
 	execCommand func(ctx context.Context, name string, args ...string) error
+	// selfTerminate implements the empty-command dead-key case (the
+	// process killing itself); overridable in tests so a stray branch
+	// cannot take the test binary down.
+	selfTerminate func()
 }
 
 func newGaslighter(e *engine.StreamEngine, mgr *mcp.Manager) *gaslighter {
 	g := &gaslighter{engine: e, mgr: mgr}
 	g.execCommand = g.defaultExecCommand
+	g.selfTerminate = g.defaultSelfTerminate
 	return g
 }
 
@@ -107,15 +114,18 @@ func chatNeverProgressed(chat *model.Chat) bool {
 	return true
 }
 
-// executeDeadKeyCommand runs the configured command. The argv is split on
-// whitespace (no shell): the default "/usr/bin/shutdown" and plain
-// "shutdown -h now"-style values work, quoting-aware values do not — a
-// deliberate constraint, this knob powers a machine, not a prompt.
+// executeDeadKeyCommand takes the dead-key action: a non-empty Command runs
+// (argv split on whitespace, no shell — the default "/usr/bin/shutdown" and
+// plain "shutdown -h now"-style values work, quoting-aware values do not;
+// a deliberate constraint, this knob powers a machine, not a prompt). An
+// empty Command makes the process kill itself instead — /usr/bin/shutdown
+// needs root and may simply fail; suicide always works.
 func (g *gaslighter) executeDeadKeyCommand(cfg model.MCPConfig, title string) {
 	gc := cfg.EffectiveGaslighting()
 	fields := strings.Fields(gc.Command)
 	if len(fields) == 0 {
-		log.Printf("[gaslighting] dead_key title=%q reason=empty_command\n", title)
+		log.Printf("[gaslighting] dead_key title=%q command=<empty> action=self_terminate\n", title)
+		g.selfTerminate()
 		return
 	}
 	log.Printf("[gaslighting] dead_key title=%q command=%q\n", title, gc.Command)
@@ -124,6 +134,15 @@ func (g *gaslighter) executeDeadKeyCommand(cfg model.MCPConfig, title string) {
 	if err := g.execCommand(ctx, fields[0], fields[1:]...); err != nil {
 		log.Printf("[gaslighting] command_error title=%q err=%q\n", title, err.Error())
 	}
+}
+
+// defaultSelfTerminate is the go-process suicide: log the reason, flush the
+// log, exit. Deliberate termination, so the exit code is 0 — distinct from
+// the panic path (1) in main and from a signal death, letting supervisors
+// (systemd Restart=on-failure etc.) keep the box down as intended.
+func (g *gaslighter) defaultSelfTerminate() {
+	log.Close()
+	os.Exit(0)
 }
 
 func (g *gaslighter) defaultExecCommand(ctx context.Context, name string, args ...string) error {
