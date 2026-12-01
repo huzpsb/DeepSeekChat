@@ -430,6 +430,64 @@ func TestParseSSE_ReasoningDelta(t *testing.T) {
 	}
 }
 
+func TestParseSSE_ReasoningDeltaVLLMReasoningField(t *testing.T) {
+	// vLLM-based providers (e.g. anthropic.kunbot.art serving
+	// audnai/Warlock-GLM-5.3-FP8, system_fingerprint "vllm-0.28.0-tp8-...")
+	// stream thinking deltas under "delta.reasoning" instead of
+	// "reasoning_content". Frames below are captured verbatim from that
+	// server (trimmed); the reasoning stream used to be silently dropped.
+	input := `data: {"id":"chatcmpl-8a291133b04afba5f3b662233103bc3b","object":"chat.completion.chunk","created":1796140300,"model":"audnai/Warlock-GLM-5.3-FP8","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null}
+
+data: {"id":"chatcmpl-8a291133b04afba5f3b662233103bc3b","object":"chat.completion.chunk","created":1796140300,"model":"audnai/Warlock-GLM-5.3-FP8","choices":[{"index":0,"delta":{"reasoning":"The user asked"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-8a291133b04afba5f3b662233103bc3b","object":"chat.completion.chunk","created":1796140300,"model":"audnai/Warlock-GLM-5.3-FP8","choices":[{"index":0,"delta":{"reasoning":" me to say hi."},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: {"id":"chatcmpl-8a291133b04afba5f3b662233103bc3b","object":"chat.completion.chunk","created":1796140300,"model":"audnai/Warlock-GLM-5.3-FP8","choices":[{"index":0,"delta":{"content":"Hi"},"logprobs":null,"finish_reason":null,"token_ids":null}]}
+
+data: [DONE]
+
+`
+
+	var events []StreamEvent
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+		events = append(events, evt)
+	})
+
+	var reasoning strings.Builder
+	for _, e := range events {
+		if e.Type == "reasoning_delta" {
+			reasoning.WriteString(e.Content)
+		}
+	}
+	if got := reasoning.String(); got != "The user asked me to say hi." {
+		t.Errorf("reasoning stream dropped: got %q, want %q", got, "The user asked me to say hi.")
+	}
+}
+
+func TestParseSSE_ReasoningBothFieldsPrefersReasoningContent(t *testing.T) {
+	// A (never observed in the wild) server that fills both fields must
+	// not double-emit: reasoning_content wins, the plain "reasoning"
+	// fallback is ignored.
+	input := `data: {"choices":[{"delta":{"reasoning_content":"canonical","reasoning":"fallback"}}]}
+
+`
+
+	var events []StreamEvent
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+		events = append(events, evt)
+	})
+
+	var got []string
+	for _, e := range events {
+		if e.Type == "reasoning_delta" {
+			got = append(got, e.Content)
+		}
+	}
+	if len(got) != 1 || got[0] != "canonical" {
+		t.Errorf("expected single reasoning_delta %q, got %v", "canonical", got)
+	}
+}
+
 func TestParseSSE_RoleDelta(t *testing.T) {
 	input := `data: {"choices":[{"delta":{"role":"assistant"}}]}
 

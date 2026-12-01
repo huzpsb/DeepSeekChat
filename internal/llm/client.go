@@ -292,6 +292,7 @@ func parseSSE(body io.Reader, onEvent func(StreamEvent)) error {
 					Role             string `json:"role"`
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -328,8 +329,12 @@ func parseSSE(body io.Reader, onEvent func(StreamEvent)) error {
 		if delta.Content != "" {
 			onEvent(StreamEvent{Type: "delta", Content: delta.Content})
 		}
-		if delta.ReasoningContent != "" {
-			onEvent(StreamEvent{Type: "reasoning_delta", Content: delta.ReasoningContent})
+		reasoning := delta.ReasoningContent
+		if reasoning == "" {
+			reasoning = delta.Reasoning
+		}
+		if reasoning != "" {
+			onEvent(StreamEvent{Type: "reasoning_delta", Content: reasoning})
 		}
 		for _, tc := range delta.ToolCalls {
 			if tc.ID != "" {
