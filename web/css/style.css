@@ -654,6 +654,30 @@ html, body {
     padding-inline: 1px;
 }
 
+/* Chromium's MathML radical geometry is cramped in two ways: the rule
+   sits only ~0.18em above the content ink, and the radical stretches to
+   the base's LAYOUT box, whose line metrics leave a large empty descent
+   below tall constructs — a \sqrt{\frac{a}{b}} tail hangs ~1.2em below
+   the ink. Nudge both: padding-top on the radical's base widens the
+   rule gap (0.18 -> 0.25em), and a negative bottom margin on fractions
+   inside a radical pulls the stretch target back up (tail ~1.2em ->
+   ~0.45em, still comfortably below the ink). Values measured by pixel
+   analysis on Chromium 158 / Cambria Math; line-height and margins on
+   the radical element itself were tested and have NO effect — only the
+   base's box can move the geometry. */
+.message .msg-content msqrt > *,
+.message .msg-content mroot > :first-child,
+#export-messages msqrt > *,
+#export-messages mroot > :first-child {
+    padding-top: 0.09em;
+}
+
+.message .msg-content msqrt mfrac,
+.message .msg-content mroot mfrac,
+#export-messages msqrt mfrac,
+#export-messages mroot mfrac {
+    margin-bottom: -0.55em;
+}
 /* display equations: breathing room and centering. Deliberately NO
    overflow containment or width constraints on the math element: a
    scroll container / max-width around MathML (mtable + stretchy
