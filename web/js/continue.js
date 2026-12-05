@@ -17,6 +17,11 @@
 // and replays only events with seq >= saved_pos, so nothing is ever
 // rendered twice and no message is ever split.
 //
+// While a text selection intersects a streaming block, that block's DOM
+// writes are deferred and its buffer stays authoritative (the same
+// invariant the reasoning throttle uses), so a selection formed while the
+// text streams survives; see the selection-safe rendering section.
+//
 // Streaming-layer blocks carry the same .msg-actions buttons as history
 // blocks (see appendStreamActions): Copy works right away from the locally
 // accumulated text, while the mutating buttons (Edit/Del/InsB/InsA/
@@ -78,6 +83,13 @@
 
     function renderReasoning(contentEl, force) {
         var now = Date.now();
+        // A selection held on this block defers the write too (see the
+        // selection-safe rendering section below): the buffer stays
+        // authoritative and the tail renders once the selection is gone.
+        if (selectionHolds(contentEl)) {
+            reasoningPendingEl = contentEl;
+            return false;
+        }
         if (!force && now - reasoningLastRenderAt < REASONING_RENDER_INTERVAL) {
             reasoningPendingEl = contentEl;
             return false;
@@ -92,16 +104,129 @@
     // non-reasoning event (content delta, tool_call, tool_result,
     // user_added, assistant_done, error) and before the streaming DOM is
     // torn down — otherwise the stream tail stays invisible until the next
-    // history reload.
+    // history reload. A held selection keeps the block deferred: the
+    // forced render would destroy it.
     function flushReasoning() {
         if (!reasoningPendingEl) return;
         var el = reasoningPendingEl;
+        if (el.isConnected && selectionHolds(el)) return;
         reasoningPendingEl = null;
         reasoningLastRenderAt = Date.now();
         if (el.isConnected) {
             el.innerHTML = marked.parse(el.dataset.rawText || '');
         }
     }
+
+    // ---- selection-safe rendering ----
+    //
+    // Replacing an element's innerHTML destroys every text selection whose
+    // range intersects it. Streaming used to rebuild each block per delta,
+    // so a selection formed inside streaming text died within one delta
+    // (~tens of ms); mid-drag even the drag's anchor node got invalidated,
+    // so a selection could not even form. Every per-delta innerHTML write
+    // (content, reasoning, tool-call args) therefore goes through
+    // renderOrDefer(): while the user holds a selection intersecting the
+    // element — or a mouse press that may still become one is in progress —
+    // the write is deferred and queued, and runs as soon as the selection
+    // is gone. The buffer (dataset.rawText / the captured event data) stays
+    // authoritative and the DOM is a lossy view of it, so the stream merely
+    // appears paused for the block that is being read.
+    var deferredRenders = []; // {el, fn}: DOM writes waiting for the selection to clear
+    var pressInFlow = false;  // mouse press inside the message flow
+
+    function selectionHolds(el) {
+        // A press between mousedown and the first mousemove has no
+        // selection yet, but a render in that window would invalidate the
+        // drag's anchor node, so any press in the flow defers all writes.
+        if (pressInFlow) return true;
+        var sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+        for (var i = 0; i < sel.rangeCount; i++) {
+            if (sel.getRangeAt(i).intersectsNode(el)) return true;
+        }
+        return false;
+    }
+
+    // Runs fn now, or defers it while a selection holds el. A deferred fn
+    // is replaced (not duplicated) when the same element defers again, so
+    // the queue always flushes the newest view of each block.
+    function renderOrDefer(el, fn) {
+        if (!selectionHolds(el)) {
+            fn();
+            return false;
+        }
+        for (var i = 0; i < deferredRenders.length; i++) {
+            if (deferredRenders[i].el === el) {
+                deferredRenders[i].fn = fn;
+                return true;
+            }
+        }
+        deferredRenders.push({el: el, fn: fn});
+        return true;
+    }
+
+    // Catch-up render of every deferred write whose element is no longer
+    // held. Blocks still under a selection stay deferred; entries whose
+    // element went away with the streaming layer are dropped.
+    function flushDeferredRenders() {
+        if (!deferredRenders.length) return;
+        var kept = [];
+        var rendered = false;
+        deferredRenders.forEach(function (p) {
+            if (!p.el.isConnected) return;
+            if (selectionHolds(p.el)) {
+                kept.push(p);
+                return;
+            }
+            p.fn();
+            rendered = true;
+        });
+        deferredRenders = kept;
+        if (rendered) {
+            scrollIfNearBottom(document.getElementById('messages'));
+        }
+    }
+
+    // Runs whenever the selection may have gone away: flushes the
+    // reasoning buffer and every deferred write that is free again.
+    function flushAllDeferred() {
+        flushReasoning();
+        flushDeferredRenders();
+    }
+
+    document.getElementById('messages').addEventListener('mousedown', function () {
+        // start of a possible text-selection drag
+        pressInFlow = true;
+    });
+    document.addEventListener('mouseup', function () {
+        if (!pressInFlow) return;
+        pressInFlow = false;
+        // A real drag now holds a selection (its blocks stay deferred);
+        // a plain click collapsed it, so deferred writes render right away.
+        flushAllDeferred();
+    });
+    document.addEventListener('mousemove', function (e) {
+        // Self-heal: a press that ended without a mouseup reaching us
+        // (e.g. released outside the window) must not wedge the deferral.
+        // e.buttons is 0 whenever no button is held anywhere, so a
+        // still-set flag together with buttons 0 means the mouseup was
+        // lost and the stream may resume rendering.
+        if (pressInFlow && !e.buttons) {
+            pressInFlow = false;
+            flushAllDeferred();
+        }
+    });
+    document.addEventListener('selectionchange', function () {
+        // Clicking elsewhere (or Escape) collapses the selection: reading
+        // is over and the deferred blocks may catch up. pressInFlow is
+        // deliberately not touched here — mousedown collapses the
+        // selection too, and the press's anchor protection must survive
+        // that event; mouseup owns the flag.
+        var sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+            flushAllDeferred();
+        }
+    });
 
     function showToast(msg) {
         var toast = document.getElementById('error-toast');
@@ -179,6 +304,7 @@
         pendingErrors = [];
         shownErrors = {};
         reasoningPendingEl = null;
+        deferredRenders = [];
         curGen = -1;
         setRunning(false);
         settleReady();
@@ -456,6 +582,9 @@
 
     function resetStreamDOM() {
         reasoningPendingEl = null;
+        // the queue's elements are removed with the layer below; replay
+        // re-renders everything from the buffers anyway
+        deferredRenders = [];
         var container = document.getElementById('messages');
         container.querySelectorAll('.stream-live').forEach(function (el) {
             el.remove();
@@ -746,8 +875,13 @@
         }
         // Content is NOT throttled: only reasoning reaches pathological
         // sizes in practice (long-CoT models); normal answers stay live.
+        // A held selection defers the write (selection-safe rendering);
+        // the buffer above stays authoritative and the deferred render
+        // reads it at flush time, so nothing is ever lost.
         contentEl.dataset.rawText = (contentEl.dataset.rawText || '') + text;
-        contentEl.innerHTML = marked.parse(contentEl.dataset.rawText);
+        renderOrDefer(contentEl, function () {
+            contentEl.innerHTML = marked.parse(contentEl.dataset.rawText);
+        });
         scrollIfNearBottom(document.getElementById('messages'));
     }
 
@@ -802,8 +936,14 @@
         } catch (e) {
             formatted = args;
         }
-        item.innerHTML = '<div class="tool-call-name">' + Messages.escHtml(name) + '</div>'
-            + '<div class="tool-call-args">' + Messages.escHtml(formatted) + '</div>';
+        // Streaming tool arguments rewrite the item per delta: defer the
+        // write while a selection holds it (name/formatted are captured
+        // per event and a deferred fn is replaced by the next delta's, so
+        // the flush always renders the newest arguments).
+        renderOrDefer(item, function () {
+            item.innerHTML = '<div class="tool-call-name">' + Messages.escHtml(name) + '</div>'
+                + '<div class="tool-call-args">' + Messages.escHtml(formatted) + '</div>';
+        });
 
         var count = tcl.querySelectorAll('.tool-call-item').length;
         if (tcl.style.display === 'none') {
