@@ -634,6 +634,49 @@ html, body {
     word-break: break-word;
 }
 
+/* ---- math (TemML -> native MathML; assets/temml/Temml-Local.css
+   provides the font stack) ---- */
+
+/* The global * reset (margin: 0; padding: 0) strips the MathML Core UA
+   stylesheet's spacing rules too — author rules always beat UA rules,
+   regardless of specificity. Without this restore, matrix cells lose
+   their 0.5ex row separation and rows visually fuse (a (1,1)^T column
+   vector renders as two touching 1s), and fractions lose their 1px
+   inline breathing room. Values per MathML Core spec (§3.5.3 mtd,
+   §3.3.2 mfrac). */
+.message .msg-content math mtd,
+#export-messages math mtd {
+    padding: 0.5ex 0.4em;
+}
+
+.message .msg-content math mfrac,
+#export-messages math mfrac {
+    padding-inline: 1px;
+}
+
+/* display equations: breathing room and centering. Deliberately NO
+   overflow containment or width constraints on the math element: a
+   scroll container / max-width around MathML (mtable + stretchy
+   operators) is a pathological Chromium layout combination — the
+   leading suspect for the streaming freeze of a gathered formula —
+   and tall constructs must not be clipped. Long formulas may widen
+   the message box instead; revisit with a wrapper element if that
+   ever becomes a problem. */
+.message .msg-content math.tml-display,
+#export-messages math.tml-display {
+    margin: 8px 0;
+    text-align: center;
+}
+
+/* broken TeX fallback: visible, monospace, copyable source */
+.message .msg-content code.math-raw,
+#export-messages code.math-raw {
+    color: var(--text-secondary);
+    font-size: 0.92em;
+    white-space: pre-wrap;
+}
+
+
 /* --- markdown typography (marked output) ---
    The global * { margin: 0; padding: 0 } reset strips all default
    spacing/indentation, so every markdown element needs explicit rules. */

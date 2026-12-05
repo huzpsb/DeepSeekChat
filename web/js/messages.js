@@ -126,7 +126,9 @@ var Messages = {
                 });
                 header.appendChild(toolToggle);
             } else {
-                content.innerHTML = marked.parse(msg.content);
+                // user/assistant body: markdown + math (MathRender);
+                // reasoning above and tool pre/code below stay plain
+                content.innerHTML = MathRender.parse(msg.content);
             }
             content.dataset.rawText = msg.content;
         }
@@ -279,6 +281,25 @@ var Messages = {
         return css;
     },
 
+    // TemML stylesheet for exports, with its script-capitals webfont
+    // inlined as a data URL (the same trick fetchAppCss uses for the
+    // theme background). The math markup itself is already-rendered
+    // MathML in the cloned DOM, so nothing else is needed.
+    fetchTemmlCss: async function () {
+        try {
+            var resp = await fetch('assets/temml/Temml-Local.css');
+            if (!resp.ok) return '';
+            var css = await resp.text();
+            var font = await this.fetchDataUrl('assets/temml/Temml.woff2');
+            if (font) {
+                css = css.replace(/url\((['"]?)Temml\.woff2\1\)/g, 'url("' + font + '")');
+            }
+            return '\n' + css;
+        } catch (e) {
+            return '';
+        }
+    },
+
     exportToHtml: async function () {
         var title = window.ChatList ? ChatList.getCurrentTitle() : null;
         if (!title) {
@@ -328,6 +349,13 @@ var Messages = {
         // is a clone of the live one, so all classes match and the result
         // always looks exactly like what the user sees, theme included.
         var appCss = await this.fetchAppCss();
+        // Math: the exported DOM already contains rendered MathML, so the
+        // browser renders it natively — only the TemML stylesheet (and its
+        // one webfont, inlined as a data URL like the theme background)
+        // has to come along, and only when the chat actually has math.
+        if (clones.indexOf('<math') !== -1) {
+            appCss += await this.fetchTemmlCss();
+        }
         var html = '<!DOCTYPE html>\n'
             + '<html lang="en">\n<head>\n<meta charset="UTF-8">\n<meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
             + '<title>' + this.escHtml(appName) + ' - ' + t + '</title>\n'

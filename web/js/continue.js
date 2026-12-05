@@ -877,10 +877,12 @@
         // sizes in practice (long-CoT models); normal answers stay live.
         // A held selection defers the write (selection-safe rendering);
         // the buffer above stays authoritative and the deferred render
-        // reads it at flush time, so nothing is ever lost.
+        // reads it at flush time, so nothing is ever lost. Math renders
+        // through MathRender (memoized: ~0.5ms for a formula-heavy
+        // message) so per-delta full re-parses stay cheap.
         contentEl.dataset.rawText = (contentEl.dataset.rawText || '') + text;
         renderOrDefer(contentEl, function () {
-            contentEl.innerHTML = marked.parse(contentEl.dataset.rawText);
+            contentEl.innerHTML = MathRender.parse(contentEl.dataset.rawText);
         });
         scrollIfNearBottom(document.getElementById('messages'));
     }
@@ -1005,7 +1007,7 @@
         var div = document.createElement('div');
         div.className = 'message role-user stream-live';
         div.innerHTML = '<div class="msg-header"><span class="msg-role">USER</span></div>'
-            + '<div class="msg-content">' + marked.parse(content) + '</div>';
+            + '<div class="msg-content">' + MathRender.parse(content) + '</div>';
         var contentEl = div.querySelector('.msg-content');
         if (contentEl) {
             contentEl.dataset.rawText = content;

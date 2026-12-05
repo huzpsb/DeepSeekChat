@@ -1282,6 +1282,16 @@ func describeServerMessage(chat *model.Chat, idx int) string {
 	return fmt.Sprintf("idx=%d role=%s content_len=%d reasoning_len=%d tool_calls=%d tool_call_id=%q name=%q send=%v approved=%v", idx, msg.Role, len(msg.Content), len(msg.ReasoningContent), len(msg.ToolCalls), msg.ToolCallID, msg.Name, msg.SendToServer, msg.Approved)
 }
 
+// staticMimeTypes covers asset extensions that neither the OS mime
+// table (Windows registry) nor Go's builtin table knows — verified for
+// .woff2, which otherwise falls through to content sniffing and comes
+// out as application/octet-stream. Fonts load same-origin either way,
+// but serving the proper type keeps devtools and caches honest.
+var staticMimeTypes = map[string]string{
+	".woff2": "font/woff2",
+	".woff":  "font/woff",
+}
+
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if path == "/" {
@@ -1301,7 +1311,11 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	contentType := mime.TypeByExtension(filepath.Ext(r.URL.Path))
+	ext := filepath.Ext(r.URL.Path)
+	contentType := mime.TypeByExtension(ext)
+	if contentType == "" {
+		contentType = staticMimeTypes[ext]
+	}
 	if contentType == "" {
 		contentType = http.DetectContentType(data)
 	}

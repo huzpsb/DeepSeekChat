@@ -181,6 +181,33 @@ func TestStaticETag_Favicon(t *testing.T) {
 	}
 }
 
+// .woff2 is unknown both to the Windows registry mime table and Go's
+// builtin table (verified on the dev box), so the explicit
+// staticMimeTypes map must answer font/woff2 — content sniffing would
+// degrade it to application/octet-stream.
+func TestStaticETag_Woff2ContentType(t *testing.T) {
+	files := map[string]string{
+		"assets/temml/Temml.woff2": "wOF2\x00\x00\x00\x00fakefont",
+	}
+	srv := newStaticServer(t, files)
+
+	w := get(t, srv, "/assets/temml/Temml.woff2", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "font/woff2" {
+		t.Fatalf("Content-Type = %q, want font/woff2", ct)
+	}
+	// it still revalidates like every other static asset
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("woff2 served without ETag")
+	}
+	if w2 := get(t, srv, "/assets/temml/Temml.woff2", etag); w2.Code != http.StatusNotModified {
+		t.Fatalf("status = %d, want 304 on revalidation", w2.Code)
+	}
+}
+
 // The login page is a static asset too; it must revalidate the same way
 // (auth-exempt, reachable without credentials).
 func TestStaticETag_LoginPage(t *testing.T) {

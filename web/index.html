@@ -6,6 +6,9 @@
     <title>DsChat</title>
     <link href="favicon.ico" rel="icon" type="image/x-icon">
     <link href="web/css/style.css" rel="stylesheet">
+    <!-- TemML: system math font stack + the script-capitals webfont; the
+         math markup itself is MathML rendered by the browser natively -->
+    <link href="assets/temml/Temml-Local.css" rel="stylesheet">
     <script src="web/js/theme.js"></script>
 </head>
 <body>
@@ -231,6 +234,11 @@
 
 <div class="hidden" id="backend-offline"><span class="offline-dot">●</span> Backend offline — reconnecting…</div>
 <script src="assets/marked.min.js"></script>
+<script src="assets/temml/temml.min.js"></script>
+<!-- copy-tex: turns selections containing formulas into linear TeX on the
+     clipboard (needs the annotate option set in math.js) -->
+<script src="assets/temml/copy-tex.min.js"></script>
+<script src="web/js/math.js"></script>
 
 <script src="web/js/app.js"></script>
 <script src="web/js/sidebar.js"></script>
