@@ -92,6 +92,7 @@ func (p *Provider) Tools() []model.ToolDef {
 			},
 			ArgAliases: map[string][]string{
 				"length": {"limit"},
+				"start":  {"offset"},
 			},
 		},
 		{Name: "replace_content", Description: "Replace file content",
