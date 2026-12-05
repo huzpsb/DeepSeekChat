@@ -489,8 +489,20 @@ func (e *Engine) streamDeepSeek(ctx context.Context, chat *model.Chat, emit func
 	})
 	logContinue("stream_deepseek_assistant_appended assistant_idx=%d messages=%d", assistantIdx, len(chat.Messages))
 
+	// Early-doom detection for the current streaming tool call: once a
+	// top-level argument key is confirmed that neither the tool's
+	// InputSchema nor argfix knows (argfix.ArgNameScanner), the call can
+	// never validate, so the LLM stream is cut short and treated as a
+	// normal completion. The run then flows through the regular path: the
+	// doomed call's arguments were finalized at the offending key, so
+	// validateArgs answers it with a precise error (readonly lets the
+	// model self-correct; writable surfaces the error). This saves the
+	// tokens of finishing a generation that cannot succeed.
+	var argScan *argfix.ArgNameScanner
+	var argScanID string
+
 	var streamErr error
-	err := e.client.StreamChat(ctx, chat.Messages[:assistantIdx], tools, func(evt llm.StreamEvent) {
+	err := e.client.StreamChat(ctx, chat.Messages[:assistantIdx], tools, func(evt llm.StreamEvent) bool {
 		switch evt.Type {
 		case "delta":
 			chat.Messages[assistantIdx].Content += evt.Content
@@ -508,6 +520,26 @@ func (e *Engine) streamDeepSeek(ctx context.Context, chat *model.Chat, emit func
 					Arguments: evt.Args,
 				},
 			}
+			// Check before storing/emitting: on doom the arguments are
+			// finalized at the offending key — everything received before
+			// it, plus that key closed with a null value — so the stored
+			// call, the streamed event and the later validation error all
+			// show the model exactly what went wrong.
+			doomed := false
+			if e.toolExecutor != nil {
+				if argScan == nil || argScanID != evt.ID {
+					argScan = argfix.NewArgNameScanner(e.toolExecutor.GetToolDef(evt.Name))
+					argScanID = evt.ID
+				}
+				if key, colonEnd, bad := argScan.Feed(evt.Args); bad {
+					final := evt.Args[:colonEnd] + "null}"
+					if json.Valid([]byte(final)) {
+						tc.Function.Arguments = final
+					}
+					doomed = true
+					logContinue("deepseek_doomed_arg tool_call_id=%q name=%q key=%q args_len=%d final_len=%d", evt.ID, evt.Name, key, len(evt.Args), len(tc.Function.Arguments))
+				}
+			}
 			found := false
 			for i := range chat.Messages[assistantIdx].ToolCalls {
 				if chat.Messages[assistantIdx].ToolCalls[i].ID == tc.ID {
@@ -524,6 +556,12 @@ func (e *Engine) streamDeepSeek(ctx context.Context, chat *model.Chat, emit func
 				Type:     "tool_call",
 				ToolCall: &tc,
 			})
+			if doomed {
+				// Cut the stream short. StreamChat returns nil (the same
+				// clean end as [DONE]), so this looks like the model
+				// finished the message itself; no error, no rollback.
+				return false
+			}
 		case "usage":
 			// Lazy: only update the in-memory chat here; it is persisted by
 			// the next save boundary (assistant_done save / final save), not
@@ -536,6 +574,7 @@ func (e *Engine) streamDeepSeek(ctx context.Context, chat *model.Chat, emit func
 		case "done":
 			logContinue("deepseek_event type=done assistant_idx=%d content_len=%d reasoning_len=%d tool_calls=%d", assistantIdx, len(chat.Messages[assistantIdx].Content), len(chat.Messages[assistantIdx].ReasoningContent), len(chat.Messages[assistantIdx].ToolCalls))
 		}
+		return true
 	})
 
 	if err != nil {

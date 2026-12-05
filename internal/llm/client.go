@@ -69,7 +69,16 @@ func NewClient(endpoint, apiKey, model string) *Client {
 func (c *Client) Endpoint() string { return c.endpoint }
 func (c *Client) Model() string    { return c.model }
 
-func (c *Client) StreamChat(ctx context.Context, messages []model.Message, tools []model.ToolDef, onEvent func(StreamEvent)) error {
+// StreamChat streams one chat completion. onEvent receives every parsed
+// stream event and returns whether to keep consuming the stream: when it
+// returns false, the connection is closed and the stream ends cleanly —
+// exactly as if the server had sent [DONE], StreamChat returns nil. This
+// lets a caller cut short a generation it knows is doomed (e.g. a tool
+// call whose argument name is already invalid) without paying for the
+// rest of the tokens and without surfacing an error. Note: an aborted
+// stream never sees the server's final usage chunk, so the caller's
+// token accounting stays at the previous request's value.
+func (c *Client) StreamChat(ctx context.Context, messages []model.Message, tools []model.ToolDef, onEvent func(StreamEvent) bool) error {
 	messages = maybeReplaceSystemPrompt(messages)
 	apiMessages := buildAPIMessages(messages)
 	if isDeepSeekModel(c.model) {
@@ -261,7 +270,9 @@ func padDeepSeekAssistantReasoning(apiMessages []map[string]any) {
 // (connection dropped, body truncated, line over the buffer limit) is
 // returned as an error — it must NOT be mistaken for a clean completion,
 // or a truncated generation would look like a finished assistant message.
-func parseSSE(body io.Reader, onEvent func(StreamEvent)) error {
+// onEvent returning false is a requested early stop: it ends the stream
+// the same clean way [DONE] would (nil return, no further events read).
+func parseSSE(body io.Reader, onEvent func(StreamEvent) bool) error {
 	scanner := bufio.NewScanner(body)
 	// SSE lines are usually tiny, but a server may pack large deltas into a
 	// single data line; allow up to 4MB before erroring out.
@@ -318,7 +329,9 @@ func parseSSE(body io.Reader, onEvent func(StreamEvent)) error {
 		// The usage chunk (usually the last one, with empty choices) carries
 		// the token accounting of the whole request.
 		if chunk.Usage != nil && chunk.Usage.PromptTokens > 0 {
-			onEvent(StreamEvent{Type: "usage", PromptTokens: chunk.Usage.PromptTokens})
+			if !onEvent(StreamEvent{Type: "usage", PromptTokens: chunk.Usage.PromptTokens}) {
+				return nil
+			}
 		}
 
 		if len(chunk.Choices) == 0 {
@@ -327,14 +340,18 @@ func parseSSE(body io.Reader, onEvent func(StreamEvent)) error {
 		delta := chunk.Choices[0].Delta
 
 		if delta.Content != "" {
-			onEvent(StreamEvent{Type: "delta", Content: delta.Content})
+			if !onEvent(StreamEvent{Type: "delta", Content: delta.Content}) {
+				return nil
+			}
 		}
 		reasoning := delta.ReasoningContent
 		if reasoning == "" {
 			reasoning = delta.Reasoning
 		}
 		if reasoning != "" {
-			onEvent(StreamEvent{Type: "reasoning_delta", Content: reasoning})
+			if !onEvent(StreamEvent{Type: "reasoning_delta", Content: reasoning}) {
+				return nil
+			}
 		}
 		for _, tc := range delta.ToolCalls {
 			if tc.ID != "" {
@@ -349,12 +366,14 @@ func parseSSE(body io.Reader, onEvent func(StreamEvent)) error {
 				currentToolCall.Args += tc.Function.Arguments
 			}
 			if currentToolCall.ID != "" && currentToolCall.Name != "" {
-				onEvent(StreamEvent{
+				if !onEvent(StreamEvent{
 					Type: "tool_call",
 					ID:   currentToolCall.ID,
 					Name: currentToolCall.Name,
 					Args: currentToolCall.Args,
-				})
+				}) {
+					return nil
+				}
 			}
 		}
 	}

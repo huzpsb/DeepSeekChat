@@ -743,3 +743,145 @@ func TestRun_InvalidToolCall_ReadonlyContinues(t *testing.T) {
 		})
 	}
 }
+
+// toolDefExecutor answers GetToolDef from a fixed table so the engine's
+// early-doom arg-name detection has a schema to check against.
+type toolDefExecutor struct {
+	mockExecutor
+	defs map[string]*model.ToolDef
+}
+
+func (x toolDefExecutor) GetToolDef(name string) *model.ToolDef { return x.defs[name] }
+
+// TestRun_DoomedArgAbortsStreamEarly pins the early-doom detection: once
+// a streaming tool call confirms a top-level argument name that neither
+// the schema nor argfix knows ({"command1": for a tool whose properties
+// are command/files), the LLM stream is cut short but treated as a NORMAL
+// completion. The mock server hangs after the bad key and must observe
+// the hang-up (the tail is never consumed); the run emits no error event;
+// the stored call is finalized at the offending key; and readonly answers
+// the doomed call with an error tool_result, driving the model's
+// self-correction in a second request.
+func TestRun_DoomedArgAbortsStreamEarly(t *testing.T) {
+	setupEngineTest(t)
+
+	runDef := &model.ToolDef{
+		Name:        "run",
+		Description: "run a command",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"command": map[string]any{"type": "string"},
+			},
+			"required": []any{"command"},
+		},
+	}
+
+	nameFrame := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"run"}}]}}]}` + "\n\n"
+	doomedFrame := func(args string) string {
+		return `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":` + strconv.Quote(args) + `}}]}}]}` + "\n\n"
+	}
+
+	var requests int32
+	hungUp := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if atomic.AddInt32(&requests, 1) == 1 {
+			// name first (parseSSE only emits tool_call once the name is
+			// known), then a valid prefix and the doomed key; the rest of
+			// the value ("if (" and everything after) must never be streamed
+			w.Write([]byte(nameFrame))
+			w.Write([]byte(doomedFrame(`{"command": "ls", "command1":`)))
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				close(hungUp)
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		w.Write([]byte(sseBody("fixed")))
+	}))
+	defer srv.Close()
+
+	client := llm.NewClient(srv.URL, "test-key", "mock")
+	e := Init(client, toolDefExecutor{defs: map[string]*model.ToolDef{"run": runDef}})
+	e.SetMode("readonly")
+
+	title := "doomed"
+	chat := &model.Chat{Title: title, Messages: []model.Message{
+		{Role: "user", Content: "run something", SendToServer: true},
+	}}
+	if err := storage.SaveChat(chat); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.StartInference(title, "", true); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	reader := e.Subscribe(title)
+	var sawIdle, gotErr bool
+	var toolCallArgs, resultContent string
+	for !sawIdle {
+		res, ok := reader.Wait(waitCtx(t))
+		if !ok {
+			t.Fatalf("subscription closed before idle")
+		}
+		if len(res.Errors) > 0 {
+			gotErr = true
+		}
+		for _, evt := range res.Events {
+			switch {
+			case evt.Type == "error":
+				gotErr = true
+			case evt.Type == "tool_call" && evt.ToolCall != nil:
+				toolCallArgs = evt.ToolCall.Function.Arguments
+			case evt.Type == "tool_result" && evt.ToolResult != nil:
+				resultContent = evt.ToolResult.Message.Content
+			}
+		}
+		if res.Idle {
+			sawIdle = true
+		}
+	}
+	e.WaitForIdle(title)
+
+	if gotErr {
+		t.Fatal("the aborted stream must be a normal termination: no error event")
+	}
+	if want := `{"command": "ls", "command1":null}`; toolCallArgs != want {
+		t.Errorf("finalized args: got %q, want %q", toolCallArgs, want)
+	}
+	if !strings.HasPrefix(resultContent, "Error:") {
+		t.Errorf("expected error tool_result for the doomed call, got %q", resultContent)
+	}
+	if !strings.Contains(resultContent, "command1") {
+		t.Errorf("the tool_result must name the offending argument, got %q", resultContent)
+	}
+	select {
+	case <-hungUp:
+	case <-time.After(5 * time.Second):
+		t.Fatal("engine did not hang up on the doomed stream")
+	}
+	if got := atomic.LoadInt32(&requests); got != 2 {
+		t.Errorf("expected the self-correction follow-up request, got %d requests", got)
+	}
+
+	saved, _, _, err := e.ReadChatConsistent(title)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Messages) != 4 {
+		t.Fatalf("expected [user, assistant(tool_call), tool(error), assistant], got %#v", saved.Messages)
+	}
+	if saved.Messages[1].ToolCalls[0].Function.Arguments != `{"command": "ls", "command1":null}` {
+		t.Errorf("persisted args: %q", saved.Messages[1].ToolCalls[0].Function.Arguments)
+	}
+	if !strings.HasPrefix(saved.Messages[2].Content, "Error:") {
+		t.Errorf("persisted tool result: %q", saved.Messages[2].Content)
+	}
+	if saved.Messages[3].Content != "fixed" {
+		t.Errorf("expected the corrected answer 'fixed', got %q", saved.Messages[3].Content)
+	}
+}

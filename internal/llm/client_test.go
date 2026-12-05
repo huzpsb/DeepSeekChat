@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"hschat/internal/model"
 )
@@ -135,7 +136,7 @@ func TestStreamChat_SetsUserAgent(t *testing.T) {
 	client := NewClient(server.URL, "key", "model")
 	err := client.StreamChat(context.Background(), []model.Message{
 		{Role: "user", Content: "hello", SendToServer: true},
-	}, nil, func(evt StreamEvent) {})
+	}, nil, func(evt StreamEvent) bool { return true })
 
 	if err != nil {
 		t.Fatalf("expected success, got error: %v", err)
@@ -159,7 +160,7 @@ func TestStreamChat_DeepSeekPadsReasoningWithoutMutatingMessages(t *testing.T) {
 		{Role: "assistant", Content: "ok", SendToServer: true},
 	}
 	client := NewClient(server.URL, "key", "deepseek-chat")
-	err := client.StreamChat(context.Background(), messages, nil, func(evt StreamEvent) {})
+	err := client.StreamChat(context.Background(), messages, nil, func(evt StreamEvent) bool { return true })
 
 	if err != nil {
 		t.Fatalf("expected success, got error: %v", err)
@@ -203,8 +204,9 @@ data: {"choices":[{"delta":{"content":"hello"}}]}
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	foundDelta := false
@@ -240,8 +242,9 @@ func TestParseSSE_ReturnsErrorOnStreamError(t *testing.T) {
 
 `
 	var events []StreamEvent
-	err := parseSSE(&errReader{data: input}, func(evt StreamEvent) {
+	err := parseSSE(&errReader{data: input}, func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 	if err == nil {
 		t.Fatal("expected error from broken stream, got nil")
@@ -258,8 +261,9 @@ func TestParseSSE_DoneMarkerEmitsDone(t *testing.T) {
 `
 
 	var events []StreamEvent
-	err := parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	err := parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -271,8 +275,9 @@ func TestParseSSE_DoneMarkerEmitsDone(t *testing.T) {
 
 func TestParseSSE_EmptyInputEmitsDone(t *testing.T) {
 	var events []StreamEvent
-	parseSSE(strings.NewReader(""), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(""), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	if len(events) != 1 {
@@ -293,8 +298,9 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	// Should have at least one tool_call event with accumulated args
@@ -324,8 +330,9 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"funct
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	var seenIDs []string
@@ -354,8 +361,9 @@ data: {"choices":[{"delta":{"content":"hello"}}]}
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	if len(events) < 1 {
@@ -380,8 +388,9 @@ data: {"choices":[{"delta":{"content":"ok"}}]}
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	found := false
@@ -415,8 +424,9 @@ func TestParseSSE_ReasoningDelta(t *testing.T) {
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	found := false
@@ -449,8 +459,9 @@ data: [DONE]
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	var reasoning strings.Builder
@@ -473,8 +484,9 @@ func TestParseSSE_ReasoningBothFieldsPrefersReasoningContent(t *testing.T) {
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	var got []string
@@ -496,8 +508,9 @@ data: {"choices":[{"delta":{"content":"Hello!"}}]}
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	found := false
@@ -519,8 +532,9 @@ data: {"choices":[{"delta":{"content":"yes"}}]}
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	found := 0
@@ -567,8 +581,9 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_y","type":"funct
 `
 
 	var events []StreamEvent
-	parseSSE(strings.NewReader(input), func(evt StreamEvent) {
+	parseSSE(strings.NewReader(input), func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	// After call_y arrives, call_y events should NOT have call_x's accumulated args
@@ -598,8 +613,9 @@ func TestStreamChat_RetriesOn429ThenSucceeds(t *testing.T) {
 	var events []StreamEvent
 	err := client.StreamChat(context.Background(), []model.Message{
 		{Role: "user", Content: "hello", SendToServer: true},
-	}, nil, func(evt StreamEvent) {
+	}, nil, func(evt StreamEvent) bool {
 		events = append(events, evt)
+		return true
 	})
 
 	if err != nil {
@@ -631,7 +647,7 @@ func TestStreamChat_GivesUpAfter5RetriesOn429(t *testing.T) {
 	client := NewClient(server.URL, "key", "model")
 	err := client.StreamChat(context.Background(), []model.Message{
 		{Role: "user", Content: "hello", SendToServer: true},
-	}, nil, func(evt StreamEvent) {})
+	}, nil, func(evt StreamEvent) bool { return true })
 
 	if err == nil {
 		t.Fatal("expected error when server always returns 429")
@@ -657,12 +673,54 @@ func TestStreamChat_Non429ErrorDoesNotRetry(t *testing.T) {
 	client := NewClient(server.URL, "key", "model")
 	err := client.StreamChat(context.Background(), []model.Message{
 		{Role: "user", Content: "hello", SendToServer: true},
-	}, nil, func(evt StreamEvent) {})
+	}, nil, func(evt StreamEvent) bool { return true })
 
 	if err == nil {
 		t.Fatal("expected error for 500 response")
 	}
 	if got := atomic.LoadInt32(&attempts); got != 1 {
 		t.Errorf("expected exactly 1 attempt for non-429 error, got %d", got)
+	}
+}
+
+// A callback that returns false must end the stream CLEANLY: nil error
+// (indistinguishable from [DONE]) and the connection actually hung up, so
+// the server stops generating and the tail is never delivered. This is
+// the mechanism the continue engine uses to cut short a doomed tool call.
+func TestStreamChat_EarlyStopEndsCleanly(t *testing.T) {
+	hungUp := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"run"}}]}}]}` + "\n\n"))
+		w.Write([]byte(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command1\":"}}]}}]}` + "\n\n"))
+		w.(http.Flusher).Flush()
+		// everything after this point must never be consumed; the abort
+		// hangs up, which cancels the request context here
+		<-r.Context().Done()
+		close(hungUp)
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "key", "model")
+	var events []StreamEvent
+	err := client.StreamChat(context.Background(), []model.Message{
+		{Role: "user", Content: "hello", SendToServer: true},
+	}, nil, func(evt StreamEvent) bool {
+		events = append(events, evt)
+		return !strings.Contains(evt.Args, "command1")
+	})
+
+	if err != nil {
+		t.Fatalf("early stop must be a clean end, got error: %v", err)
+	}
+	for _, e := range events {
+		if e.Type == "delta" {
+			t.Error("no delta may arrive after the early stop")
+		}
+	}
+	select {
+	case <-hungUp:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not hang up after the early stop")
 	}
 }

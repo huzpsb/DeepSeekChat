@@ -109,11 +109,18 @@ engine.Continue(ctx, chat, input, autoContinue, emit, interrupted)
 1. 先 append 一条**空 assistant 占位消息**，后续 delta 直接累加进这条消息——内存中的 chat 永远是"当前真实状态"。
 2. 事件：`delta`（正文）/ `reasoning_delta` / `tool_call`（按 id 聚合，重复 id 覆盖）/ `usage`（只更新内存 `ContextSize`，落盘留给下个
    save 边界）/ `done`。
-3. 结束处理：
+3. **注定的 tool_call 早停**（`argfix.ArgNameScanner`）：参数流式到达时，一旦某个**顶层参数名**被确认（其 `:` 到达），且它既不在
+   工具 inputSchema 的 properties 里、也不是 ArgAliases 声明的别名——这个调用无论后面流什么都不可能通过 `validateArgs`。
+   此刻立即断开 LLM 流（连接挂断、服务端停止生成），但**视为正常终止**：参数在该 key 处收尾（`args[:colonEnd] + "null}"`
+   ——保留之前已收的合法参数和肇事键名，仍是合法 JSON），随后照常 `assistant_done` → save。走完正常路径后
+   `validateArgs` 给出精确报错（如 `unknown argument 'command1'`），readonly 喂回错误让模型自纠、writable 停机留给用户修。
+   只看顶层键（嵌套对象/数组里的键属于值自己的 schema）；无 properties 的工具、含转义的键、根非 object 都不判（保守）。
+   副作用：被早停的请求收不到服务端最终 usage 块，Ctx 计数停留在上一个请求的值。
+4. 结束处理：
     - **被中断**：保留已生成的部分消息，发 `assistant_done`，**不报错**。
     - **真实错误**：**回滚**掉占位 assistant（`messages[:assistantIdx]`），发 `error{deepseek_error}`。
     - **空响应**（无 content/reasoning/tool_calls）：同样移除占位，避免留下空消息。
-4. 正常结束 → `assistant_done` → **save 落盘**。
+5. 正常结束 → `assistant_done` → **save 落盘**。
 
 ### 3.4 工具执行与审批（`continueAssistant` / `continueTool`）
 
