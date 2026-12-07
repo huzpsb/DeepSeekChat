@@ -253,6 +253,11 @@ notify    chan struct{}      // 每次状态变化 close+换新，唤醒所有�
     - history 未渲染完时到达的事件进 `pending` 缓冲，错误进 `pendingErrors`（等 tool-call DOM 存在后再高亮）。
 3. **标签页隔离**：当前对话存 `sessionStorage`（多标签页各看各的），旧版 `localStorage` key 只做一次性迁移兜底。
 
+**侧栏筛选**（`chat.js`，摘要来自 `GET /api/chats`）：`u ≥ 2` 开关只显示有 ≥2 条 user 消息的对话（gaslighting 循环对话至多 1 条 user——注入的 run prompt，§12）；
+base 下拉按 root dir 过滤（空存储值先解析成配置默认，选项覆盖**全部**对话而非过滤后的子集，两个筛可叠加）。每个对话行左侧有一条 3px 彩色竖线，
+颜色 = root dir 哈希进固定调色板（稳定、不同项目基本不同色）。两个筛选状态存 `localStorage`，纯展示性——`titles` 始终持有全部对话，
+存在性检查不依赖筛选；**当前打开的对话永不因筛选消失**（否则"+ New"刚建的空对话会从列表里失踪）。
+
 其余前端模块：`messages.js`（历史渲染 + 导出 HTML）、`editor.js`（消息编辑 UI）、`validate.js`（调 `/api/validate`）、`tools.js`
 （工具审批面板）、`status.js`（§4.4）、`app.js`（mode 切换、偏好、root dir 选择、provider/model 切换、**noob mode**——readonly
 下隐藏技术细节、跑起来禁用中断）。
@@ -311,7 +316,7 @@ approved + manual 的工具会进 `GetAllowedTools()` 发给模型**。`reconcil
 | `GET /login` · `GET /api/login/seed` · `POST /api/login` | 登录页 / PoW 种子 (n, m, challenge) / `{password, h}` 换 cookie（`auth_password` 非空时，§2） |
 | `GET/PUT /api/mode`                                    | 全局模式（readonly/writable/sudo）                         |
 | `GET/PUT /api/config`                                  | root_dirs / provider / model / check_picture / **gaslighting**（§12）                |
-| `GET /api/chats` · `POST /api/chats`                   | 列表（带 running 标记）· 新建（可带 root_dir，注入 default_prompt）  |
+| `GET /api/chats` · `POST /api/chats`                   | 列表（running 标记 + `root_dir`/`user_msgs` 摘要，供侧栏筛选/着色）· 新建（可带 root_dir，注入 default_prompt）  |
 | `GET/DELETE /api/chats/{title}`                        | 读（带 `saved_pos`/`running`，与会话锁一致快照）· 删（→回收站，推理中 409） |
 | `POST .../dupe` · `PUT .../rename` · `PUT .../rootdir` | 复制 · 改名 · 换根目录（均拒推理中）                                |
 | `GET /api/chats/status`                                | 全局 running SSE（§4.4）                                 |

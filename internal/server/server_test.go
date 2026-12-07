@@ -567,6 +567,71 @@ func TestListChats_Empty(t *testing.T) {
 	}
 }
 
+func TestListChats_SummaryFields(t *testing.T) {
+	setupServerTest(t)
+
+	// A conversation a human took part in: two user messages, no
+	// explicit base dir (storage convention: empty = default).
+	storage.SaveChat(&model.Chat{
+		Title: "human",
+		Messages: []model.Message{
+			{Role: "system", Content: "sys", SendToServer: true},
+			{Role: "user", Content: "one", SendToServer: true},
+			{Role: "assistant", Content: "hi", SendToServer: true},
+			{Role: "user", Content: "two", SendToServer: true},
+			{Role: "assistant", Content: "yo", SendToServer: true},
+		},
+	})
+	// A loop-style (unattended) chat: exactly one user message — the
+	// injected run prompt — on an explicit base dir.
+	storage.SaveChat(&model.Chat{
+		Title:   "loop",
+		RootDir: "./agent2",
+		Messages: []model.Message{
+			{Role: "system", Content: "sys", SendToServer: true},
+			{Role: "user", Content: "prompt", SendToServer: true},
+		},
+	})
+
+	srv := New(testStaticFS)
+
+	req := httptest.NewRequest("GET", "/api/chats", nil)
+	w := httptest.NewRecorder()
+	srv.mux.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d - %s", w.Code, w.Body.String())
+	}
+
+	var summaries []model.ChatSummary
+	if err := json.Unmarshal(w.Body.Bytes(), &summaries); err != nil {
+		t.Fatalf("failed to decode list: %v", err)
+	}
+	if len(summaries) != 2 {
+		t.Fatalf("expected 2 chats, got %d", len(summaries))
+	}
+	byTitle := map[string]model.ChatSummary{}
+	for _, s := range summaries {
+		byTitle[s.Title] = s
+	}
+
+	h := byTitle["human"]
+	if h.UserMsgs != 2 {
+		t.Errorf("human: expected 2 user msgs, got %d", h.UserMsgs)
+	}
+	if h.RootDir != "./agent" {
+		t.Errorf("human: empty root dir should resolve to the default ./agent, got %q", h.RootDir)
+	}
+
+	l := byTitle["loop"]
+	if l.UserMsgs != 1 {
+		t.Errorf("loop: expected 1 user msg, got %d", l.UserMsgs)
+	}
+	if l.RootDir != "./agent2" {
+		t.Errorf("loop: expected root dir ./agent2, got %q", l.RootDir)
+	}
+}
+
 func TestHandleContinue_InvalidBody(t *testing.T) {
 	setupServerTest(t)
 

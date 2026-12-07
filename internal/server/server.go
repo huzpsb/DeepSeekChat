@@ -649,11 +649,41 @@ func (s *Server) handleListChats(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	running := s.engine.RunningChats()
+	cfg := s.mcpMgr.Config()
+	defaultRoot := cfg.Sandbox.DefaultRootDir()
 	summaries := make([]model.ChatSummary, 0, len(chats))
 	for _, c := range chats {
-		summaries = append(summaries, model.ChatSummary{Title: c.Title, Running: running[c.Title]})
+		summaries = append(summaries, model.ChatSummary{
+			Title:   c.Title,
+			Running: running[c.Title],
+			// resolve "empty = default" so summaries carry the base the
+			// chat actually runs in, ready for grouping/filtering
+			RootDir:  effectiveRootDir(c.RootDir, defaultRoot),
+			UserMsgs: countUserMessages(c.Messages),
+		})
 	}
 	s.writeJSON(w, summaries)
+}
+
+// effectiveRootDir maps the stored root dir to the one the chat runs in:
+// the storage convention is "empty = configured default".
+func effectiveRootDir(stored, defaultRoot string) string {
+	if stored == "" {
+		return defaultRoot
+	}
+	return stored
+}
+
+// countUserMessages counts role=user messages; used by the frontend to
+// tell human conversations (>= 2) from unattended loop chats (<= 1).
+func countUserMessages(messages []model.Message) int {
+	n := 0
+	for _, m := range messages {
+		if m.Role == "user" {
+			n++
+		}
+	}
+	return n
 }
 
 // handleSearchChats implements GET /api/chats/search?q=<text>&tool=<0|1>,
@@ -737,10 +767,7 @@ func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
 	// and only execution falls back to the default. The one adjustment is
 	// the storage convention "empty = configured default", so the frontend
 	// selector always receives an entry it can offer.
-	rootDir := chat.RootDir
-	if rootDir == "" {
-		rootDir = cfg.Sandbox.DefaultRootDir()
-	}
+	rootDir := effectiveRootDir(chat.RootDir, cfg.Sandbox.DefaultRootDir())
 	s.writeJSON(w, map[string]any{
 		"title":        chat.Title,
 		"root_dir":     rootDir,

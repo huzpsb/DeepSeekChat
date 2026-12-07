@@ -177,6 +177,76 @@ html, body {
     border-color: var(--accent);
 }
 
+/* --- chat list filters (chat.js): user-count toggle + base dropdown --- */
+
+#chat-filters {
+    display: flex;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+}
+
+#filter-user {
+    padding: 4px 8px;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 11px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+#filter-user:hover {
+    border-color: var(--accent);
+}
+
+#filter-user.active {
+    background: var(--accent);
+    color: var(--text-on-accent);
+    border-color: var(--accent);
+}
+
+#filter-base {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+#filter-base:hover {
+    border-color: var(--accent);
+}
+
+#filter-base:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+/* per-base color bar at the left edge of each chat row: the inline
+   background color comes from ChatList.assignBaseColors(), which hands
+   the distinct bases hues evenly spaced around the color wheel */
+#chat-list li .chat-base-bar {
+    flex: none;
+    width: 3px;
+    align-self: stretch;
+    margin-right: 6px;
+    border-radius: 2px;
+    background: var(--border);
+}
+
+#chat-list li.chat-list-empty {
+    color: var(--text-secondary);
+    padding: 12px;
+    cursor: default;
+}
+
 #search-results {
     flex: 1;
     overflow-y: auto;

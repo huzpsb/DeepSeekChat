@@ -7,7 +7,19 @@
 var ChatList = {
     currentTitle: null,
     titles: [], // titles of the last refresh(), for existence checks without an extra GET
+    chats: [], // last refresh()'s summaries: {title, running, root_dir, user_msgs}
     loadSeq: 0, // ticket of the newest history load; older in-flight responses are dropped
+
+    // sidebar list filters (see initFilters): user-message threshold and
+    // sandbox base dir. Both persisted, both purely presentational —
+    // titles keeps ALL chats so existence checks never depend on them.
+    filterUser: false,
+    filterBase: '',
+
+    // base dir -> CSS color, rebuilt per refresh by assignBaseColors().
+    // Shared by the list bars and the base dropdown so the two always
+    // agree (the dropdown doubles as the color legend).
+    baseColors: {},
 
     init: async function () {
         document.getElementById('btn-new-chat').addEventListener('click', function () {
@@ -17,6 +29,11 @@ var ChatList = {
         // sessionStorage so multiple tabs can each view their own chat;
         // fall back to the legacy localStorage key once
         var savedTitle = sessionStorage.getItem('current_chat') || localStorage.getItem('current_chat');
+        this.initFilters();
+        // Set tentatively so the initial refresh() keeps the open chat
+        // visible under active list filters; cleared again below when the
+        // chat no longer exists.
+        this.currentTitle = savedTitle || null;
         await this.refresh();
 
         if (savedTitle && this.titles.indexOf(savedTitle) >= 0) {
@@ -28,6 +45,7 @@ var ChatList = {
 
         if (savedTitle) {
             // Chat was deleted — clean up stale state
+            this.currentTitle = null;
             sessionStorage.removeItem('current_chat');
             localStorage.removeItem('current_chat');
         }
@@ -50,17 +68,25 @@ var ChatList = {
     refresh: async function () {
         var resp = await fetch('api/chats');
         var chats = await resp.json();
-        var list = document.getElementById('chat-list');
-        this.titles = (Array.isArray(chats) ? chats : []).map(function (chat) {
+        this.chats = Array.isArray(chats) ? chats : [];
+        this.titles = this.chats.map(function (chat) {
             return chat.title;
         });
+        this.assignBaseColors();
+        this.renderBaseFilterOptions();
+        var visible = this.chats.filter(function (chat) {
+            return ChatList.passesFilter(chat);
+        });
+        var list = document.getElementById('chat-list');
         list.innerHTML = '';
-        if (chats && chats.length > 0) {
-            chats.forEach(function (chat) {
+        if (visible.length > 0) {
+            visible.forEach(function (chat) {
                 ChatList.renderItem(chat);
             });
         } else {
-            list.innerHTML = '<li style="color:var(--text-secondary);padding:12px">No chats yet</li>';
+            list.innerHTML = '<li class="chat-list-empty">'
+                + (this.chats.length > 0 ? 'No chats match the filters' : 'No chats yet')
+                + '</li>';
         }
         // reconcile markers with the (possibly fresher) SSE status snapshot
         if (window.ChatStatus) {
@@ -68,11 +94,134 @@ var ChatList = {
         }
     },
 
+    // ---- sidebar filters (index.html #chat-filters) ----
+
+    // Restores the persisted filter state and wires the controls. Runs
+    // before the first refresh() so the initial render already filters.
+    initFilters: function () {
+        var userBtn = document.getElementById('filter-user');
+        var baseSel = document.getElementById('filter-base');
+        if (!userBtn || !baseSel) return;
+
+        // >= 2 user messages = a conversation a human took part in;
+        // unattended (gaslighting/loop) chats hold at most 1 user message
+        this.filterUser = localStorage.getItem('filter_user2') === 'true';
+        userBtn.classList.toggle('active', this.filterUser);
+        userBtn.addEventListener('click', function () {
+            ChatList.filterUser = !ChatList.filterUser;
+            if (ChatList.filterUser) {
+                localStorage.setItem('filter_user2', 'true');
+            } else {
+                localStorage.removeItem('filter_user2');
+            }
+            userBtn.classList.toggle('active', ChatList.filterUser);
+            ChatList.refresh();
+        });
+
+        this.filterBase = localStorage.getItem('filter_base') || '';
+        baseSel.addEventListener('change', function () {
+            ChatList.filterBase = baseSel.value;
+            if (ChatList.filterBase) {
+                localStorage.setItem('filter_base', ChatList.filterBase);
+            } else {
+                localStorage.removeItem('filter_base');
+            }
+            ChatList.refresh();
+        });
+    },
+
+    // The open chat always stays listed (even with 0 user messages) so
+    // "+ New" never makes the chat you are looking at vanish.
+    passesFilter: function (chat) {
+        if (chat.title === this.currentTitle) {
+            return true;
+        }
+        if (this.filterUser && (chat.user_msgs || 0) < 2) {
+            return false;
+        }
+        if (this.filterBase && (chat.root_dir || '') !== this.filterBase) {
+            return false;
+        }
+        return true;
+    },
+
+    // Rebuilds the base dropdown from the summaries of the last refresh.
+    // Options cover ALL chats (not the filtered subset) so the two
+    // filters combine freely. A persisted base that no longer has any
+    // chat is dropped instead of silently hiding the whole list.
+    // Each option carries its base's color (■ + tinted label) — the
+    // dropdown is the legend for the list bars.
+    renderBaseFilterOptions: function () {
+        var sel = document.getElementById('filter-base');
+        if (!sel) return;
+        var dirs = {};
+        this.chats.forEach(function (c) {
+            if (c.root_dir) {
+                dirs[c.root_dir] = true;
+            }
+        });
+        if (this.filterBase && !dirs[this.filterBase]) {
+            this.filterBase = '';
+            localStorage.removeItem('filter_base');
+        }
+        sel.innerHTML = '';
+        var all = document.createElement('option');
+        all.value = '';
+        all.textContent = 'All bases';
+        sel.appendChild(all);
+        Object.keys(dirs).sort().forEach(function (d) {
+            var opt = document.createElement('option');
+            opt.value = d;
+            opt.textContent = '■ ' + d;
+            opt.style.color = ChatList.baseColor(d);
+            sel.appendChild(opt);
+        });
+        sel.value = this.filterBase;
+    },
+
+    // Color assignment for the base bars and the dropdown legend: the
+    // distinct bases of the CURRENT chat set get hues evenly spaced
+    // around the color wheel — base i of N gets i*360/N. Unlike hashing
+    // into a fixed palette, neighbors are always maximally far apart and
+    // distinct bases never share a color. The price is set-relativity:
+    // adding/removing a base reshuffles the hues (staying evenly spread),
+    // which is the right trade for a legend. Tone follows the theme
+    // (bright on dark, deeper on light); theme switches reload the page,
+    // so the check at render time is always current.
+    assignBaseColors: function () {
+        var dirs = {};
+        this.chats.forEach(function (c) {
+            if (c.root_dir) {
+                dirs[c.root_dir] = true;
+            }
+        });
+        var keys = Object.keys(dirs).sort();
+        var light = document.documentElement.getAttribute('data-theme') === 'light';
+        var sat = light ? '80%' : '75%';
+        var lig = light ? '40%' : '60%';
+        this.baseColors = {};
+        for (var i = 0; i < keys.length; i++) {
+            this.baseColors[keys[i]] = 'hsl(' + Math.round(i * 360 / keys.length) + ',' + sat + ',' + lig + ')';
+        }
+    },
+
+    // Bar/legend color of a base (see assignBaseColors); unknown or empty
+    // bases fall back to a neutral tone instead of inheriting.
+    baseColor: function (dir) {
+        return (dir && this.baseColors[dir]) || 'var(--border)';
+    },
+
     renderItem: function (chat) {
         var list = document.getElementById('chat-list');
         var li = document.createElement('li');
         li.dataset.title = chat.title;
-        li.innerHTML = '<span class="chat-title">' + this.esc(chat.title) + '</span>'
+        var base = chat.root_dir || '';
+        var userMsgs = chat.user_msgs || 0;
+        // tooltip: base dir + user-message count, the two facts behind
+        // the filters; the bar color encodes the base
+        var meta = (base ? 'base: ' + base + ' · ' : '') + userMsgs + ' user message' + (userMsgs === 1 ? '' : 's');
+        li.innerHTML = '<span class="chat-base-bar" style="background:' + this.baseColor(base) + '"></span>'
+            + '<span class="chat-title" title="' + this.escAttr(meta) + '">' + this.esc(chat.title) + '</span>'
             + (chat.running ? '<span class="chat-running" title="Generating...">●</span>' : '')
             + '<span class="chat-actions">'
             + '<button class="btn-rename" title="Rename">&#x270E;</button>'
@@ -315,5 +464,11 @@ var ChatList = {
         var d = document.createElement('div');
         d.textContent = s;
         return d.innerHTML;
+    },
+
+    // attribute-safe variant of esc(): text-content escaping only covers
+    // & < >, attribute values quoted with " also need the quotes escaped
+    escAttr: function (s) {
+        return this.esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 };

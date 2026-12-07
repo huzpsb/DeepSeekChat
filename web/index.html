@@ -23,6 +23,10 @@
             <input id="chat-search" autocomplete="off" placeholder="Search all chats…" title="Full-text search over all chats (case-insensitive)" type="text">
             <button id="search-toggle-tool" title="Also search tool calls &amp; tool results">tool</button>
         </div>
+        <div id="chat-filters">
+            <button id="filter-user" title="Only show chats with 2+ user messages (unattended loop chats have at most 1)">u ≥ 2</button>
+            <select id="filter-base" title="Filter chats by sandbox base dir"></select>
+        </div>
         <div class="hidden" id="search-results"></div>
         <ul id="chat-list"></ul>
     </aside>

@@ -13,6 +13,15 @@ type Chat struct {
 type ChatSummary struct {
 	Title   string `json:"title"`
 	Running bool   `json:"running,omitempty"`
+	// RootDir is the chat's sandbox base dir with the storage convention
+	// "empty = configured default" already resolved (same as GET
+	// /api/chats/{title}), so the frontend can group, badge and filter
+	// chats by project without knowing the convention.
+	RootDir string `json:"root_dir,omitempty"`
+	// UserMsgs counts role=user messages. Unattended (gaslighting/loop)
+	// chats hold exactly one — the injected run prompt — so a count of
+	// >= 2 marks a conversation a human actually took part in.
+	UserMsgs int `json:"user_msgs"`
 }
 
 type Message struct {
